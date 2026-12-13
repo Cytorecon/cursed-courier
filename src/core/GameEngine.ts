@@ -1,0 +1,495 @@
+import type { PlatformAdapter } from '../platform/PlatformAdapter';
+import { AudioSynth } from './AudioSynth';
+import { GameStateStore, SAVE_STORAGE_KEY } from './GameState';
+import { ParticleSystem } from './Particles';
+import { PhysicsEngine, type PhysicsEvents } from './PhysicsEngine';
+import { PIXELS_PER_METER, TerrainGenerator } from './TerrainGenerator';
+import type { InputState, SkinId, TruckState, UpgradeKey } from './types';
+
+export interface RenderSnapshot {
+  truck: TruckState;
+  terrain: TerrainGenerator;
+  particles: ParticleSystem;
+  cameraX: number;
+  cameraY: number;
+  shakeX: number;
+  shakeY: number;
+  elapsedTime: number;
+  inLowG: boolean;
+  inWind: boolean;
+}
+
+export class GameEngine {
+  readonly state: GameStateStore;
+  readonly audio: AudioSynth;
+  readonly terrain: TerrainGenerator;
+  readonly physics: PhysicsEngine;
+  readonly particles: ParticleSystem;
+
+  truck: TruckState;
+  input: InputState = { gas: false, brake: false, boost: false };
+
+  private rafId: number | null = null;
+  private lastTimestamp = 0;
+  private physicsAccum = 0;
+  private elapsedTime = 0;
+  private hitStopTimer = 0;
+  private shakeTrauma = 0;
+  private exhaustTimer = 0;
+  private cameraX = 0;
+  private cameraY = 260;
+  private renderCallback: ((snapshot: RenderSnapshot) => void) | null = null;
+
+  constructor(private readonly platform: PlatformAdapter) {
+    this.state = new GameStateStore();
+    this.audio = new AudioSynth();
+    this.terrain = new TerrainGenerator();
+    this.physics = new PhysicsEngine();
+    this.particles = new ParticleSystem();
+
+    this.terrain.reset(101);
+    this.truck = this.physics.createInitialTruck(this.terrain);
+    this.cameraX = this.truck.x - 220;
+    this.cameraY = this.truck.y - 110;
+
+    this.state.onSuspendChange((suspended) => {
+      this.audio.setSuspended(suspended);
+      if (suspended) {
+        this.clearInputs();
+      } else {
+        // Reset RAF timestamp so unpausing never produces a huge dt spike
+        this.lastTimestamp = performance.now();
+      }
+    });
+  }
+
+  async boot(): Promise<void> {
+    await this.platform.init({
+      onSuspendChange: (suspended) => this.state.setSuspended(suspended),
+      onMuteChange: (muted) => {
+        this.state.setPlatformMuted(muted);
+        this.audio.setMuted(this.state.isEffectivelyMuted());
+      }
+    });
+
+    const saved = await this.platform.load(SAVE_STORAGE_KEY);
+    this.state.hydrateSave(saved);
+    this.state.setPlatformMuted(this.platform.isMuted());
+    this.audio.setMuted(this.state.isEffectivelyMuted());
+    this.platform.loadingFinished();
+  }
+
+  setRenderer(callback: (snapshot: RenderSnapshot) => void): void {
+    this.renderCallback = callback;
+  }
+
+  startLoop(): void {
+    if (this.rafId !== null) return;
+    this.lastTimestamp = performance.now();
+    const tick = (now: number) => {
+      this.rafId = window.requestAnimationFrame(tick);
+      this.frame(now);
+    };
+    this.rafId = window.requestAnimationFrame(tick);
+  }
+
+  stopLoop(): void {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  unlockAudio(): void {
+    this.audio.unlock();
+    this.audio.setMuted(this.state.isEffectivelyMuted());
+  }
+
+  toggleMute(): void {
+    this.unlockAudio();
+    this.state.setUserMuted(!this.state.userMuted);
+    this.audio.setMuted(this.state.isEffectivelyMuted());
+  }
+
+  clearInputs(): void {
+    this.input.gas = false;
+    this.input.brake = false;
+    this.input.boost = false;
+  }
+
+  startRun(): void {
+    this.unlockAudio();
+    this.terrain.reset();
+    this.particles.clear();
+    this.truck = this.physics.createInitialTruck(this.terrain);
+    this.physicsAccum = 0;
+    this.hitStopTimer = 0;
+    this.shakeTrauma = 0;
+
+    this.state.phase = 'playing';
+    this.state.runTimeRemaining = this.state.runMaxTime;
+    this.state.runEarnings = 0;
+    this.state.runCheckpoints = 0;
+    this.state.runCoins = 0;
+    this.state.runFlips = 0;
+    this.state.runDistanceMeters = 0;
+    this.state.lastSummary = null;
+    this.state.notify();
+
+    this.platform.gameplayStart();
+  }
+
+  async triggerPlayAgain(): Promise<void> {
+    this.unlockAudio();
+    if (this.state.saveData.runsCompleted > 0 && this.state.saveData.runsCompleted % 3 === 0) {
+      await this.platform.showMidroll();
+    }
+    this.startRun();
+  }
+
+  async claimRewardedDoubleCash(): Promise<boolean> {
+    const summary = this.state.lastSummary;
+    if (!summary || summary.doubledByAd || summary.baseEarnings <= 0) return false;
+    const granted = await this.platform.showRewarded();
+    if (!granted) return false;
+
+    this.state.saveData.cash += summary.baseEarnings;
+    summary.doubledByAd = true;
+    this.audio.playCheckpoint();
+    this.state.notify();
+    await this.persistSave();
+    return true;
+  }
+
+  buyUpgrade(key: UpgradeKey): boolean {
+    this.unlockAudio();
+    const ok = this.state.buyUpgrade(key);
+    if (ok) {
+      this.audio.playUpgrade();
+      void this.persistSave();
+    }
+    return ok;
+  }
+
+  selectOrBuySkin(skinId: SkinId): boolean {
+    this.unlockAudio();
+    const res = this.state.selectOrBuySkin(skinId);
+    if (res === 'bought' || res === 'selected') {
+      this.audio.playUpgrade();
+      void this.persistSave();
+      return true;
+    }
+    return false;
+  }
+
+  async resetSaveForDebug(): Promise<void> {
+    this.state.hydrateSave(null);
+    this.state.saveData.cash = 0;
+    this.state.saveData.bestDistance = 0;
+    this.state.saveData.runsCompleted = 0;
+    this.state.saveData.upgrades = { torque: 1, suspension: 1, cargo: 1 };
+    this.state.saveData.unlockedSkins = ['van'];
+    this.state.saveData.activeSkin = 'van';
+    this.state.notify();
+    await this.persistSave();
+  }
+
+  private async persistSave(): Promise<void> {
+    await this.platform.save(SAVE_STORAGE_KEY, this.state.serializeSave());
+  }
+
+  private frame(now: number): void {
+    // Deterministic suspension: freeze accumulator and audio when suspended
+    if (this.state.suspended) {
+      this.lastTimestamp = now;
+      this.emitRender();
+      return;
+    }
+
+    const rawDt = Math.min(0.05, Math.max(0, (now - this.lastTimestamp) / 1000));
+    this.lastTimestamp = now;
+    this.elapsedTime += rawDt;
+
+    // Hit-stop freeze frame decay for juicy crashes & impacts
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer = Math.max(0, this.hitStopTimer - rawDt);
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - rawDt * 1.4);
+      this.emitRender();
+      return;
+    }
+
+    this.shakeTrauma = Math.max(0, this.shakeTrauma - rawDt * 1.9);
+
+    if (this.state.phase === 'ready') {
+      // Live idle preview animation before player presses PLAY
+      this.truck.squashY = 1 + Math.sin(this.elapsedTime * 14) * 0.015;
+      this.truck.squashX = 1 - Math.sin(this.elapsedTime * 14) * 0.01;
+      this.exhaustTimer += rawDt;
+      if (this.exhaustTimer > 0.2) {
+        this.exhaustTimer = 0;
+        this.particles.emitExhaust(this.truck.x - 42, this.truck.y + 8, 0, false);
+      }
+      this.particles.update(rawDt);
+      this.audio.updateEngine(0.05, false, false);
+      this.updateCamera(rawDt);
+      this.emitRender();
+      return;
+    }
+
+    if (this.state.phase === 'playing') {
+      this.state.runTimeRemaining = Math.max(0, this.state.runTimeRemaining - rawDt);
+
+      const fixedDt = 1 / 120;
+      this.physicsAccum = Math.min(0.1, this.physicsAccum + rawDt);
+
+      const events: PhysicsEvents = {
+        landedImpact: 0,
+        woodSnapped: [],
+        springTriggered: [],
+        windEntered: [],
+        coinCollected: [],
+        checkpointReached: [],
+        flipLanded: null,
+        crashed: null
+      };
+
+      while (this.physicsAccum >= fixedDt) {
+        this.physics.step(
+          this.truck,
+          this.terrain,
+          this.input,
+          this.state.saveData,
+          fixedDt,
+          events
+        );
+        this.physicsAccum -= fixedDt;
+        if (events.crashed) break;
+      }
+
+      this.terrain.ensureGeneratedUntil(this.truck.x + 2600);
+      this.processPhysicsEvents(events);
+
+      const meters = Math.max(0, Math.floor((this.truck.x - 95) / PIXELS_PER_METER));
+      this.state.runDistanceMeters = Math.max(this.state.runDistanceMeters, meters);
+
+      // Exhaust & tire dirt particles
+      this.exhaustTimer += rawDt;
+      if (this.exhaustTimer > (this.input.gas ? 0.045 : 0.14)) {
+        this.exhaustTimer = 0;
+        const cos = Math.cos(this.truck.angle);
+        const sin = Math.sin(this.truck.angle);
+        const exX = this.truck.x - 42 * cos - 8 * sin;
+        const exY = this.truck.y - 42 * sin + 8 * cos;
+        this.particles.emitExhaust(exX, exY, this.truck.vx * 0.25, this.input.boost);
+
+        if ((this.truck.rearGrounded || this.truck.frontGrounded) && Math.abs(this.truck.vx) > 95) {
+          this.particles.emitBurst(
+            this.truck.x - 24 * cos,
+            this.truck.y + 26,
+            2,
+            ['#a16207', '#ca8a04', '#78350f'],
+            [35, 110],
+            [3, 5],
+            360
+          );
+        }
+      }
+
+      this.audio.updateEngine(Math.abs(this.truck.vx) / 550, this.input.gas, true);
+
+      if (events.crashed) {
+        this.finishRun(events.crashed);
+      } else if (this.state.runTimeRemaining <= 0) {
+        this.finishRun('timeout');
+      }
+      this.state.notify();
+    } else {
+      this.audio.updateEngine(0, false, false);
+    }
+
+    this.particles.update(rawDt);
+    this.updateCamera(rawDt);
+    this.emitRender();
+  }
+
+  private processPhysicsEvents(events: PhysicsEvents): void {
+    const mult = this.state.getCargoMultiplier();
+
+    if (events.landedImpact > 0.18) {
+      this.audio.playSuspensionCreak(events.landedImpact);
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + events.landedImpact * 0.35);
+      this.particles.emitBurst(
+        this.truck.x,
+        this.truck.y + 26,
+        7,
+        ['#d97706', '#92400e', '#fde68a'],
+        [60, 170],
+        [3, 6]
+      );
+    }
+
+    for (const snap of events.woodSnapped) {
+      this.audio.playWoodSnap();
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.18);
+      this.particles.emitBurst(
+        snap.x,
+        snap.y,
+        9,
+        ['#92400e', '#b45309', '#78350f'],
+        [70, 210],
+        [4, 8],
+        640,
+        'rect'
+      );
+    }
+
+    for (const spr of events.springTriggered) {
+      this.audio.playSpring();
+      this.hitStopTimer = 0.04;
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.45);
+      this.particles.emitBurst(
+        spr.x,
+        spr.y - 10,
+        14,
+        ['#f97316', '#facc15', '#ffffff'],
+        [120, 320],
+        [4, 8]
+      );
+      this.particles.spawnPopup(spr.x, spr.y - 45, 'BOING!', '#fb923c', 1.2);
+    }
+
+    for (const w of events.windEntered) {
+      this.audio.playGust();
+      this.particles.spawnPopup(w.x, w.y - 25, 'HEADWIND!', '#38bdf8', 1.05);
+    }
+
+    for (const coin of events.coinCollected) {
+      const earned = Math.round(coin.value * mult);
+      this.state.runEarnings += earned;
+      this.state.runCoins += 1;
+      this.audio.playCoin();
+      this.particles.emitBurst(
+        coin.x,
+        coin.y,
+        8,
+        ['#fde047', '#facc15', '#ffffff'],
+        [60, 180],
+        [3, 6],
+        240
+      );
+      this.particles.spawnPopup(coin.x, coin.y - 18, `+$${earned}`, '#fde047', 1);
+    }
+
+    for (const cp of events.checkpointReached) {
+      const earned = Math.round(cp.payout * mult);
+      this.state.runEarnings += earned;
+      this.state.runCheckpoints += 1;
+      // Grant +3.5s momentum bonus on checkpoint so skilled runs chain further!
+      this.state.runTimeRemaining = Math.min(this.state.runMaxTime, this.state.runTimeRemaining + 3.5);
+      this.audio.playCheckpoint();
+      this.hitStopTimer = 0.035;
+      this.particles.emitBurst(
+        cp.x,
+        cp.y,
+        18,
+        ['#4ade80', '#fde047', '#38bdf8'],
+        [100, 260],
+        [4, 8],
+        340,
+        'rect'
+      );
+      this.particles.spawnPopup(cp.x, cp.y - 25, `DELIVERY +$${earned} (+3.5s)`, '#4ade80', 1.25);
+    }
+
+    if (events.flipLanded) {
+      const bonus = Math.round(25 * mult);
+      this.state.runEarnings += bonus;
+      this.state.runFlips += 1;
+      this.audio.playFlipBonus();
+      this.particles.spawnPopup(events.flipLanded.x, events.flipLanded.y, `SICK FLIP! +$${bonus}`, '#f472b6', 1.15);
+    }
+  }
+
+  private finishRun(reason: 'timeout' | 'crashed' | 'pit'): void {
+    this.platform.gameplayStop();
+    this.clearInputs();
+
+    if (reason === 'crashed' || reason === 'pit') {
+      this.audio.playCrash();
+      this.hitStopTimer = 0.085;
+      this.shakeTrauma = 1;
+      this.particles.emitBurst(
+        this.truck.x,
+        this.truck.y,
+        28,
+        ['#ef4444', '#f97316', '#facc15', '#475569'],
+        [120, 420],
+        [5, 11],
+        620,
+        'rect'
+      );
+    } else {
+      this.audio.playCheckpoint();
+    }
+
+    // Always award distance payout so even chaotic 10-second crashes feel rewarding
+    const distBonus = Math.round(this.state.runDistanceMeters * 0.3 * this.state.getCargoMultiplier());
+    const totalBase = Math.max(15, this.state.runEarnings + distBonus);
+
+    this.state.saveData.cash += totalBase;
+    this.state.saveData.bestDistance = Math.max(this.state.saveData.bestDistance, this.state.runDistanceMeters);
+    this.state.saveData.runsCompleted += 1;
+
+    this.state.lastSummary = {
+      distanceMeters: this.state.runDistanceMeters,
+      checkpoints: this.state.runCheckpoints,
+      coinsCollected: this.state.runCoins,
+      flipsLanded: this.state.runFlips,
+      baseEarnings: totalBase,
+      endReason: reason,
+      doubledByAd: false
+    };
+    this.state.phase = 'summary';
+    this.state.notify();
+    void this.persistSave();
+  }
+
+  private updateCamera(dt: number): void {
+    const lookAheadX = Math.max(130, Math.min(260, this.truck.vx * 0.35 + 150));
+    const targetCamX = this.truck.x - lookAheadX;
+    const targetCamY = Math.min(360, this.truck.y - 40);
+    const lerp = Math.min(1, dt * 7.5);
+    this.cameraX += (targetCamX - this.cameraX) * lerp;
+    this.cameraY += (targetCamY - this.cameraY) * lerp;
+  }
+
+  private emitRender(): void {
+    if (!this.renderCallback) return;
+    const shakeMag = this.shakeTrauma * this.shakeTrauma * 16;
+    const shakeX = (Math.random() * 2 - 1) * shakeMag;
+    const shakeY = (Math.random() * 2 - 1) * shakeMag;
+
+    let inLowG = false;
+    let inWind = false;
+    for (const h of this.terrain.getHazards()) {
+      if (h.type === 'lowg' && this.truck.x >= h.startX && this.truck.x <= h.endX) {
+        inLowG = true;
+      } else if (h.type === 'wind' && this.truck.x >= h.startX && this.truck.x <= h.endX) {
+        inWind = true;
+      }
+    }
+
+    this.renderCallback({
+      truck: this.truck,
+      terrain: this.terrain,
+      particles: this.particles,
+      cameraX: this.cameraX,
+      cameraY: this.cameraY,
+      shakeX,
+      shakeY,
+      elapsedTime: this.elapsedTime,
+      inLowG,
+      inWind
+    });
+  }
+}

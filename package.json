@@ -1,0 +1,21 @@
+{
+  "name": "cursed-courier",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-bloat 2D troll-physics micro-delivery browser game engineered for GitHub Pages, Poki, and CrazyGames.",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "typecheck": "tsc --noEmit",
+    "build:gh": "node scripts/build-target.mjs gh",
+    "build:poki": "node scripts/build-target.mjs poki",
+    "build:cg": "node scripts/build-target.mjs cg",
+    "zip:portals": "node scripts/zip-portals.mjs",
+    "preview": "vite preview --host 127.0.0.1 --port 4173"
+  },
+  "devDependencies": {
+    "jszip": "^3.10.1",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
