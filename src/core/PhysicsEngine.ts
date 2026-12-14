@@ -16,12 +16,20 @@ const BASE_GRAVITY = 960;
 const WHEEL_BASE = 62;
 const WHEEL_DROP = 20;
 const WHEEL_RADIUS = 13;
+const CHASSIS_BELLY_OFFSET = 12;
 const CHASSIS_ROOF_OFFSET = -24;
+const CONTACT_EPS = 1.5;
+const MAX_VY = 760;
+const MAX_ANG_VEL = 5.5;
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
 
 export class PhysicsEngine {
   createInitialTruck(terrain: TerrainGenerator): TruckState {
     const startX = 95;
-    const startY = terrain.getGroundHeight(startX) - WHEEL_DROP - WHEEL_RADIUS - 2;
+    const startY = terrain.getHeightAt(startX) - WHEEL_DROP - WHEEL_RADIUS;
     return {
       x: startX,
       y: startY,
@@ -54,14 +62,14 @@ export class PhysicsEngine {
     const torqueLvl = save.upgrades.torque;
     const suspLvl = save.upgrades.suspension;
 
-    const maxDriveSpeed = 420 + (torqueLvl - 1) * 44;
-    const driveAccel = 740 + (torqueLvl - 1) * 95;
-    const airTorque = 4.9 + (torqueLvl - 1) * 0.48;
-    const springStiffness = 220 + (suspLvl - 1) * 16;
-    const springDamping = 26 + (suspLvl - 1) * 2.5;
-    const stabilityDamp = 0.988 - (suspLvl - 1) * 0.002;
+    const maxDriveSpeed = 440 + (torqueLvl - 1) * 45;
+    const driveAccel = 780 + (torqueLvl - 1) * 95;
+    const airTorque = 4.6 + (torqueLvl - 1) * 0.45;
+    // Critically/over-damped suspension constants tuned for fixed 240 Hz sub-stepping
+    const springStiffness = 160 + (suspLvl - 1) * 14;
+    const springDamping = 46 + (suspLvl - 1) * 4;
+    const groundAngularDamp = Math.pow(0.04, dt);
 
-    // Update bridge plank collapse timers & falling planks
     let activeGravity = BASE_GRAVITY;
     let windForceX = 0;
     let windForceY = 0;
@@ -100,23 +108,33 @@ export class PhysicsEngine {
         if (h.triggered && h.animTimer > 0) {
           h.animTimer = Math.max(0, h.animTimer - dt);
         }
-        if (!h.triggered && Math.abs(truck.x - h.x) < h.width * 0.68 && Math.abs(truck.y + 22 - h.y) < 34) {
+        if (!h.triggered && Math.abs(truck.x - h.x) < h.width * 0.72 && Math.abs(truck.y + 22 - h.y) < 38) {
           h.triggered = true;
           h.animTimer = 0.55;
-          truck.vy = -660;
+          truck.vy = -640;
           truck.vx += 130;
-          truck.angularVel -= 5.2;
-          truck.squashX = 0.76;
-          truck.squashY = 1.28;
+          truck.angularVel = clamp(truck.angularVel - 4.0, -MAX_ANG_VEL, MAX_ANG_VEL);
+          truck.squashX = 0.78;
+          truck.squashY = 1.24;
           events.springTriggered.push({ x: h.x, y: h.y });
         }
       }
     }
 
-    // Apply gravity and wind forces
-    truck.vy += (activeGravity + windForceY) * dt;
+    // 1. Apply gravity and wind forces, then integrate tentative position (semi-implicit Euler)
+    truck.vy = clamp(truck.vy + (activeGravity + windForceY) * dt, -MAX_VY, MAX_VY);
     truck.vx += windForceX * dt;
+    truck.angularVel = clamp(truck.angularVel, -MAX_ANG_VEL, MAX_ANG_VEL);
 
+    truck.x = Math.max(40, truck.x + truck.vx * dt);
+    truck.y += truck.vy * dt;
+    const prevAngle = truck.angle;
+    truck.angle += truck.angularVel * dt;
+
+    if (truck.angle > Math.PI) truck.angle -= Math.PI * 2;
+    if (truck.angle < -Math.PI) truck.angle += Math.PI * 2;
+
+    // 2. Per-wheel ground contact & over-damped spring-damper response
     const cos = Math.cos(truck.angle);
     const sin = Math.sin(truck.angle);
     const halfBase = WHEEL_BASE * 0.5;
@@ -132,7 +150,7 @@ export class PhysicsEngine {
 
     const wasAirborne = !truck.rearGrounded && !truck.frontGrounded;
 
-    const rearHit = this.solveWheel(
+    const rearGrounded = this.solveWheel(
       rearWX,
       rearWY,
       rearLocalX,
@@ -142,7 +160,7 @@ export class PhysicsEngine {
       springDamping,
       dt
     );
-    const frontHit = this.solveWheel(
+    const frontGrounded = this.solveWheel(
       frontWX,
       frontWY,
       frontLocalX,
@@ -153,26 +171,26 @@ export class PhysicsEngine {
       dt
     );
 
-    truck.rearGrounded = rearHit.grounded;
-    truck.frontGrounded = frontHit.grounded;
-    truck.rearCompression = rearHit.compression;
-    truck.frontCompression = frontHit.compression;
+    truck.rearGrounded = rearGrounded;
+    truck.frontGrounded = frontGrounded;
 
-    // Trigger bridge planks under grounded wheels
     if (truck.rearGrounded || truck.frontGrounded) {
       this.checkBridgeTrigger(terrain, rearWX, frontWX);
     }
 
     const anyGrounded = truck.rearGrounded || truck.frontGrounded;
+    if (!anyGrounded) {
+      truck.airSpinAccum += truck.angle - prevAngle;
+    }
 
+    // 3. Drive traction & attitude control
     if (anyGrounded) {
-      // Landing squash & flip bonus check
       if (wasAirborne && truck.airTime > 0.32) {
         const impact = Math.min(1, Math.abs(truck.vy) / 560);
         if (impact > 0.18) {
           events.landedImpact = Math.max(events.landedImpact, impact);
-          truck.squashX = 1 + impact * 0.24;
-          truck.squashY = 1 - impact * 0.2;
+          truck.squashX = 1 + impact * 0.22;
+          truck.squashY = 1 - impact * 0.18;
         }
         const fullFlips = Math.floor(Math.abs(truck.airSpinAccum) / (Math.PI * 1.72));
         if (fullFlips >= 1) {
@@ -182,7 +200,6 @@ export class PhysicsEngine {
       truck.airTime = 0;
       truck.airSpinAccum = 0;
 
-      // Drive force along terrain slope tangent
       const avgNormal = terrain.getSurfaceNormal(truck.x);
       const tx = -avgNormal.ny;
       const ty = avgNormal.nx;
@@ -194,23 +211,27 @@ export class PhysicsEngine {
           truck.vx += tx * driveAccel * boostFactor * dt;
           truck.vy += ty * driveAccel * boostFactor * dt;
         }
-        // Subtle wheelie torque when flooring gas
-        truck.angularVel -= 1.45 * dt;
+        truck.angularVel -= 0.45 * dt;
       } else if (input.brake) {
         if (speedAlongSlope > -180) {
           truck.vx -= tx * driveAccel * 0.88 * dt;
           truck.vy -= ty * driveAccel * 0.88 * dt;
         }
-        truck.angularVel += 1.4 * dt;
+        truck.angularVel += 0.45 * dt;
       } else {
-        // Gentle rolling friction
-        truck.vx *= Math.pow(0.86, dt * 10);
+        truck.vx *= Math.pow(0.24, dt);
       }
 
-      // Keep angular velocity bounded smoothly
-      truck.angularVel *= stabilityDamp;
+      const slopeAngle = Math.atan2(ty, tx);
+      let angleDiff = slopeAngle - truck.angle;
+      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+      if (Math.abs(angleDiff) < Math.PI * 0.45) {
+        truck.angularVel += angleDiff * 18 * dt;
+      }
+
+      truck.angularVel *= groundAngularDamp;
     } else {
-      // Airborne flip/tilt control
       truck.airTime += dt;
       if (input.gas) {
         truck.angularVel -= airTorque * dt;
@@ -218,41 +239,35 @@ export class PhysicsEngine {
       if (input.brake) {
         truck.angularVel += airTorque * dt;
       }
-      truck.angularVel = Math.max(-7.5, Math.min(7.5, truck.angularVel * 0.995));
+      truck.angularVel *= Math.pow(0.85, dt);
     }
 
-    // Integrate chassis position & orientation
-    truck.x = Math.max(40, truck.x + truck.vx * dt);
-    truck.y += truck.vy * dt;
-    const prevAngle = truck.angle;
-    truck.angle += truck.angularVel * dt;
-    if (!anyGrounded) {
-      truck.airSpinAccum += truck.angle - prevAngle;
-    }
-
-    // Normalize angle to [-PI, PI] for roof collision checks
-    if (truck.angle > Math.PI) truck.angle -= Math.PI * 2;
-    if (truck.angle < -Math.PI) truck.angle += Math.PI * 2;
+    // 4. Final hard post-step ground contact clamp + velocity clamping
+    truck.vy = clamp(truck.vy, -MAX_VY, MAX_VY);
+    truck.angularVel = clamp(truck.angularVel, -MAX_ANG_VEL, MAX_ANG_VEL);
+    this.enforceHardGroundClamp(truck, terrain);
 
     truck.wheelRot += (truck.vx / WHEEL_RADIUS) * dt;
-    truck.speedKmh = Math.abs(truck.vx) / PIXELS_PER_METER * 3.6;
+    truck.speedKmh = (Math.abs(truck.vx) / PIXELS_PER_METER) * 3.6;
 
     // Spring-back squash & stretch
     truck.squashX += (1 - truck.squashX) * Math.min(1, dt * 14);
     truck.squashY += (1 - truck.squashY) * Math.min(1, dt * 14);
 
     // Roof crash detection (forgiving grace window unless upside down hard)
-    const roofX = truck.x - CHASSIS_ROOF_OFFSET * sin;
-    const roofY = truck.y + CHASSIS_ROOF_OFFSET * cos;
-    const roofGroundY = terrain.getSurfaceHeight(roofX);
-    const upsideDown = Math.abs(truck.angle) > Math.PI * 0.56;
+    const postCos = Math.cos(truck.angle);
+    const postSin = Math.sin(truck.angle);
+    const roofX = truck.x - CHASSIS_ROOF_OFFSET * postSin;
+    const roofY = truck.y + CHASSIS_ROOF_OFFSET * postCos;
+    const roofGroundY = terrain.getHeightAt(roofX);
+    const upsideDown = Math.abs(truck.angle) > Math.PI * 0.58;
 
-    if (roofY >= roofGroundY - 4 && upsideDown) {
+    if (roofGroundY < 1200 && roofY >= roofGroundY - 4 && upsideDown) {
       truck.roofContactTime += dt;
       truck.y -= Math.min(8, roofY - (roofGroundY - 4));
-      truck.vy = Math.min(truck.vy, -30);
+      truck.vy = Math.min(truck.vy, -25);
       truck.vx *= 0.92;
-      const roofGrace = 0.24 + (suspLvl - 1) * 0.03;
+      const roofGrace = 0.26 + (suspLvl - 1) * 0.03;
       if (truck.roofContactTime >= roofGrace) {
         events.crashed = 'crashed';
       }
@@ -292,35 +307,80 @@ export class PhysicsEngine {
     stiffness: number,
     damping: number,
     dt: number
-  ): { grounded: boolean; compression: number } {
-    const surfaceY = terrain.getSurfaceHeight(wx);
-    const bottomY = wy + WHEEL_RADIUS;
-    const penetration = bottomY - surfaceY;
-
-    if (penetration <= 0) {
-      return { grounded: false, compression: 0 };
+  ): boolean {
+    const groundY = terrain.getHeightAt(wx);
+    if (groundY >= 1200) {
+      return false;
     }
 
-    const normal = terrain.getSurfaceNormal(wx);
-    const clampedPen = Math.min(28, penetration);
-
-    // Relative vertical velocity at wheel contact
-    const wheelVy = truck.vy + truck.angularVel * localX;
-    const springForce = clampedPen * stiffness - wheelVy * damping * 0.35;
-
-    if (springForce > 0) {
-      truck.vx += normal.nx * springForce * dt * 2.4;
-      truck.vy += normal.ny * springForce * dt * 3.1;
-      // Positional correction to prevent sinking on harsh landings
-      truck.y -= Math.max(0, penetration - 10) * 0.32;
-      // Torque from wheel lever arm
-      truck.angularVel -= (localX * springForce * dt) / 1450;
+    const wheelBottomY = wy + WHEEL_RADIUS;
+    const penetration = wheelBottomY - groundY;
+    if (penetration < -CONTACT_EPS) {
+      return false;
     }
 
-    return {
-      grounded: true,
-      compression: Math.min(1, clampedPen / 18)
-    };
+    if (penetration > 0) {
+      const normal = terrain.getSurfaceNormal(wx);
+      const wheelVy = truck.vy + truck.angularVel * localX;
+      // Project wheel velocity onto upward terrain normal; negative means moving into ground
+      const vDotN = truck.vx * normal.nx + wheelVy * normal.ny;
+      const vIntoGround = Math.max(0, -vDotN);
+
+      const clampedPen = Math.min(14, penetration);
+      // Over-damped normal response: absorbs downward impact without injecting bounce energy
+      const rawAccel = clampedPen * stiffness + vIntoGround * damping;
+      const maxNonBouncingImpulse = vIntoGround * 0.98 + clampedPen * stiffness * dt;
+      const normalImpulse = Math.min(rawAccel * dt, maxNonBouncingImpulse);
+
+      if (normalImpulse > 0) {
+        truck.vx += normal.nx * normalImpulse * 0.55;
+        truck.vy += normal.ny * normalImpulse * 0.55;
+        truck.angularVel -= (localX * normalImpulse) / 2800;
+      }
+    }
+
+    return true;
+  }
+
+  private enforceHardGroundClamp(truck: TruckState, terrain: TerrainGenerator): void {
+    const cos = Math.cos(truck.angle);
+    const sin = Math.sin(truck.angle);
+    const halfBase = WHEEL_BASE * 0.5;
+
+    const rearWX = truck.x - halfBase * cos - WHEEL_DROP * sin;
+    const rearWY = truck.y - halfBase * sin + WHEEL_DROP * cos;
+    const frontWX = truck.x + halfBase * cos - WHEEL_DROP * sin;
+    const frontWY = truck.y + halfBase * sin + WHEEL_DROP * cos;
+
+    const rearGroundY = terrain.getHeightAt(rearWX);
+    const frontGroundY = terrain.getHeightAt(frontWX);
+
+    const rearPen = rearGroundY < 1200 ? rearWY + WHEEL_RADIUS - rearGroundY : 0;
+    const frontPen = frontGroundY < 1200 ? frontWY + WHEEL_RADIUS - frontGroundY : 0;
+
+    // Also clamp chassis belly samples so crests between wheels cannot pierce the body
+    let bellyPen = 0;
+    for (const lx of [-34, 0, 34]) {
+      const bx = truck.x + lx * cos - CHASSIS_BELLY_OFFSET * sin;
+      const by = truck.y + lx * sin + CHASSIS_BELLY_OFFSET * cos;
+      const gy = terrain.getHeightAt(bx);
+      if (gy < 1200 && by > gy) {
+        bellyPen = Math.max(bellyPen, by - gy);
+      }
+    }
+
+    const maxPen = Math.max(0, rearPen, frontPen, bellyPen);
+    if (maxPen > 0) {
+      truck.y -= maxPen;
+      if (truck.vy > 0) {
+        truck.vy = 0;
+      }
+      if (rearPen > 0) truck.rearGrounded = true;
+      if (frontPen > 0) truck.frontGrounded = true;
+    }
+
+    truck.rearCompression = rearPen > 0 ? clamp(rearPen / 8, 0, 0.35) : Math.max(0, truck.rearCompression - 0.08);
+    truck.frontCompression = frontPen > 0 ? clamp(frontPen / 8, 0, 0.35) : Math.max(0, truck.frontCompression - 0.08);
   }
 
   private checkBridgeTrigger(terrain: TerrainGenerator, rearWX: number, frontWX: number): void {

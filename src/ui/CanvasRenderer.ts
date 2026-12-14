@@ -45,7 +45,7 @@ export class CanvasRenderer {
     ctx.scale(zoom, zoom);
     ctx.translate(-snapshot.cameraX - this.width * 0.24 / zoom, -snapshot.cameraY);
 
-    const viewLeft = snapshot.cameraX - 300;
+    const viewLeft = snapshot.cameraX - this.width / zoom - 250;
     const viewRight = snapshot.cameraX + this.width / zoom + 500;
 
     this.drawHazardZonesBack(ctx, snapshot, viewLeft, viewRight);
@@ -218,25 +218,25 @@ export class CanvasRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Asphalt/dirt road ribbon
+      // Asphalt/dirt road ribbon (top edge aligned pixel-for-pixel to groundY)
       ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 10;
+      ctx.lineWidth = 8;
       ctx.lineCap = 'round';
       ctx.beginPath();
       for (let x = segStart; x <= segEnd; x += step) {
         const y = snapshot.terrain.getGroundHeight(x);
-        if (x === segStart) ctx.moveTo(x, y + 3);
-        else ctx.lineTo(x, y + 3);
+        if (x === segStart) ctx.moveTo(x, y + 4);
+        else ctx.lineTo(x, y + 4);
       }
       ctx.stroke();
 
       ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 6;
+      ctx.lineWidth = 4;
       ctx.beginPath();
       for (let x = segStart; x <= segEnd; x += step) {
         const y = snapshot.terrain.getGroundHeight(x);
-        if (x === segStart) ctx.moveTo(x, y + 1);
-        else ctx.lineTo(x, y + 1);
+        if (x === segStart) ctx.moveTo(x, y + 2);
+        else ctx.lineTo(x, y + 2);
       }
       ctx.stroke();
 

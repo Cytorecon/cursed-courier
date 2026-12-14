@@ -31,6 +31,7 @@ export class GameEngine {
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
+  private resetTiming = true;
   private physicsAccum = 0;
   private elapsedTime = 0;
   private hitStopTimer = 0;
@@ -57,7 +58,9 @@ export class GameEngine {
       if (suspended) {
         this.clearInputs();
       } else {
-        // Reset RAF timestamp so unpausing never produces a huge dt spike
+        // Ignore the first frame delta after unpausing so physics never tunnels
+        this.resetTiming = true;
+        this.physicsAccum = 0;
         this.lastTimestamp = performance.now();
       }
     });
@@ -85,6 +88,8 @@ export class GameEngine {
 
   startLoop(): void {
     if (this.rafId !== null) return;
+    this.resetTiming = true;
+    this.physicsAccum = 0;
     this.lastTimestamp = performance.now();
     const tick = (now: number) => {
       this.rafId = window.requestAnimationFrame(tick);
@@ -123,6 +128,7 @@ export class GameEngine {
     this.particles.clear();
     this.truck = this.physics.createInitialTruck(this.terrain);
     this.physicsAccum = 0;
+    this.resetTiming = true;
     this.hitStopTimer = 0;
     this.shakeTrauma = 0;
 
@@ -201,9 +207,15 @@ export class GameEngine {
   private frame(now: number): void {
     // Deterministic suspension: freeze accumulator and audio when suspended
     if (this.state.suspended) {
+      this.resetTiming = true;
       this.lastTimestamp = now;
       this.emitRender();
       return;
+    }
+
+    if (this.resetTiming) {
+      this.lastTimestamp = now;
+      this.resetTiming = false;
     }
 
     const rawDt = Math.min(0.05, Math.max(0, (now - this.lastTimestamp) / 1000));
@@ -239,8 +251,8 @@ export class GameEngine {
     if (this.state.phase === 'playing') {
       this.state.runTimeRemaining = Math.max(0, this.state.runTimeRemaining - rawDt);
 
-      const fixedDt = 1 / 120;
-      this.physicsAccum = Math.min(0.1, this.physicsAccum + rawDt);
+      const FIXED_DT = 1 / 240;
+      this.physicsAccum = Math.min(0.05, this.physicsAccum + rawDt);
 
       const events: PhysicsEvents = {
         landedImpact: 0,
@@ -253,16 +265,16 @@ export class GameEngine {
         crashed: null
       };
 
-      while (this.physicsAccum >= fixedDt) {
+      while (this.physicsAccum >= FIXED_DT) {
         this.physics.step(
           this.truck,
           this.terrain,
           this.input,
           this.state.saveData,
-          fixedDt,
+          FIXED_DT,
           events
         );
-        this.physicsAccum -= fixedDt;
+        this.physicsAccum -= FIXED_DT;
         if (events.crashed) break;
       }
 

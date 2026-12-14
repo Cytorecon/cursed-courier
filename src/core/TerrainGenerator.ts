@@ -100,8 +100,12 @@ export class TerrainGenerator {
 
   /**
    * Surface height including collapsing bridge planks and canyon pits.
-   * Returns Infinity if x falls inside an open/collapsed bridge chasm.
+   * Returns chasm floor (1350) if x falls inside an open/collapsed bridge chasm.
    */
+  getHeightAt(x: number): number {
+    return this.getSurfaceHeight(x);
+  }
+
   getSurfaceHeight(x: number): number {
     for (const h of this.hazards) {
       if (h.type === 'bridge' && x >= h.startX && x <= h.endX) {
