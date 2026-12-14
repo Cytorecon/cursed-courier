@@ -27,7 +27,9 @@ export function createDefaultSave(): SaveData {
 
 export function getUpgradeCost(key: UpgradeKey, currentLevel: number): number {
   const cfg = UPGRADE_CONFIGS[key];
-  return Math.round(cfg.baseCost * Math.pow(cfg.growth, currentLevel - 1));
+  const step = Math.max(0, currentLevel - 1);
+  const raw = cfg.baseCost * Math.pow(cfg.growth, step) + step * step * cfg.polyWeight;
+  return Math.round(raw / 5) * 5;
 }
 
 export class GameStateStore {
@@ -109,7 +111,7 @@ export class GameStateStore {
   }
 
   getCargoMultiplier(): number {
-    return 1 + (this.saveData.upgrades.cargo - 1) * 0.25;
+    return 1 + (this.saveData.upgrades.cargo - 1) * 0.3;
   }
 
   canAffordUpgrade(key: UpgradeKey): boolean {

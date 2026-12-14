@@ -2,7 +2,7 @@ import type { BridgePlank, CheckpointGate, CoinItem, HazardZone } from './types'
 
 export const PIXELS_PER_METER = 18;
 const CHECKPOINT_INTERVAL_PX = 120 * PIXELS_PER_METER; // Every 120m
-const HAZARD_INTERVAL_PX = 680; // ~38m between troll traps
+const BASE_HAZARD_INTERVAL_PX = 660;
 
 export class TerrainGenerator {
   private seed = 1;
@@ -22,7 +22,7 @@ export class TerrainGenerator {
     this.checkpoints = [];
     this.generatedUntilX = 0;
     this.nextId = 1;
-    this.nextHazardX = 660;
+    this.nextHazardX = 640;
     this.nextCheckpointX = CHECKPOINT_INTERVAL_PX;
     this.hazardCounter = 0;
     this.ensureGeneratedUntil(3200);
@@ -46,11 +46,16 @@ export class TerrainGenerator {
         this.nextCheckpointX += CHECKPOINT_INTERVAL_PX;
       }
 
-      // Spawn procedural troll hazards & coin trails
+      // Spawn procedural troll hazards with distance-scaled density
       while (this.nextHazardX <= chunkEnd) {
-        this.spawnNextHazard(this.nextHazardX);
-        const jitter = this.hash(this.hazardCounter * 17 + 3) * 260;
-        this.nextHazardX += HAZARD_INTERVAL_PX + jitter;
+        const endUsedX = this.spawnNextHazard(this.nextHazardX);
+        const distMeters = this.nextHazardX / PIXELS_PER_METER;
+        const densityScale = Math.max(0.62, 1 - distMeters / 1400);
+        const jitter = this.hash(this.hazardCounter * 17 + 3) * 210 * densityScale;
+        this.nextHazardX = Math.max(
+          this.nextHazardX + BASE_HAZARD_INTERVAL_PX * densityScale + jitter,
+          endUsedX + 260 * densityScale
+        );
       }
 
       this.generatedUntilX = chunkEnd;
@@ -134,22 +139,33 @@ export class TerrainGenerator {
     return { nx: slopeY / len, ny: -slopeX / len };
   }
 
-  private spawnNextHazard(startX: number): void {
+  private spawnNextHazard(startX: number): number {
     this.hazardCounter++;
+    const distMeters = startX / PIXELS_PER_METER;
     const roll = this.hash(this.hazardCounter * 31 + this.seed);
+
     let kind: HazardZone['type'];
     if (this.hazardCounter === 1) {
       kind = 'spring';
     } else if (this.hazardCounter === 2) {
+      kind = 'oil';
+    } else if (this.hazardCounter === 3) {
       kind = 'bridge';
-    } else if (roll < 0.28) {
-      kind = 'bridge';
-    } else if (roll < 0.54) {
-      kind = 'spring';
-    } else if (roll < 0.78) {
-      kind = 'wind';
+    } else if (this.hazardCounter === 4) {
+      kind = 'boostpad';
+    } else if (distMeters < 140) {
+      if (roll < 0.25) kind = 'spring';
+      else if (roll < 0.5) kind = 'oil';
+      else if (roll < 0.75) kind = 'bridge';
+      else kind = 'gate';
     } else {
-      kind = 'lowg';
+      if (roll < 0.18) kind = 'bridge';
+      else if (roll < 0.34) kind = 'spring';
+      else if (roll < 0.49) kind = 'oil';
+      else if (roll < 0.64) kind = 'gate';
+      else if (roll < 0.78) kind = 'boostpad';
+      else if (roll < 0.9) kind = 'wind';
+      else kind = 'lowg';
     }
 
     if (kind === 'bridge') {
@@ -184,7 +200,10 @@ export class TerrainGenerator {
         planks
       });
       this.spawnCoinArc(startX + 35, endX - 35, Math.min(yStart, yEnd) - 85, 4);
-    } else if (kind === 'spring') {
+      return endX;
+    }
+
+    if (kind === 'spring') {
       const y = this.getGroundHeight(startX);
       this.hazards.push({
         id: this.nextId++,
@@ -196,7 +215,90 @@ export class TerrainGenerator {
         animTimer: 0
       });
       this.spawnCoinArc(startX + 40, startX + 240, y - 165, 4);
-    } else if (kind === 'wind') {
+      return startX + 80;
+    }
+
+    if (kind === 'oil') {
+      const span = 180 + Math.floor(this.hash(this.hazardCounter * 19) * 80);
+      const endX = startX + span;
+      this.hazards.push({
+        id: this.nextId++,
+        type: 'oil',
+        startX,
+        endX,
+        triggered: false
+      });
+      const midY = this.getGroundHeight(startX + span * 0.5);
+      this.spawnCoinArc(startX + 25, endX - 25, midY - 68, 3);
+      return endX;
+    }
+
+    if (kind === 'gate') {
+      const y = this.getGroundHeight(startX);
+      this.hazards.push({
+        id: this.nextId++,
+        type: 'gate',
+        x: startX,
+        y,
+        smashed: false,
+        swingAngle: 0,
+        swingVel: 0
+      });
+      this.spawnCoinArc(startX + 45, startX + 165, y - 72, 3);
+      return startX + 70;
+    }
+
+    if (kind === 'boostpad') {
+      const y = this.getGroundHeight(startX);
+      this.hazards.push({
+        id: this.nextId++,
+        type: 'boostpad',
+        x: startX,
+        y,
+        width: 68,
+        triggered: false,
+        flashTimer: 0
+      });
+      // Troll setup: after mid-game, 55% of Fake Finish boost pads launch directly toward a collapsing bridge!
+      if (distMeters > 120 && this.hash(this.hazardCounter * 23) > 0.45) {
+        const bridgeStart = startX + 185;
+        const span = 220;
+        const bridgeEnd = bridgeStart + span;
+        const yStart = this.getGroundHeight(bridgeStart);
+        const yEnd = this.getGroundHeight(bridgeEnd);
+        const plankCount = 6;
+        const plankW = span / plankCount;
+        const planks: BridgePlank[] = [];
+        for (let i = 0; i < plankCount; i++) {
+          const t = (i + 0.5) / plankCount;
+          planks.push({
+            x: bridgeStart + i * plankW,
+            width: plankW + 1,
+            y: yStart + (yEnd - yStart) * t,
+            triggered: false,
+            triggerTimer: 0,
+            fallen: false,
+            fallY: 0,
+            fallVy: 0,
+            rot: 0
+          });
+        }
+        this.hazards.push({
+          id: this.nextId++,
+          type: 'bridge',
+          startX: bridgeStart,
+          endX: bridgeEnd,
+          deckY: (yStart + yEnd) * 0.5,
+          planks
+        });
+        this.spawnCoinArc(bridgeStart + 25, bridgeEnd - 25, Math.min(yStart, yEnd) - 135, 5);
+        return bridgeEnd;
+      }
+      this.spawnCoinArc(startX + 55, startX + 240, y - 95, 4);
+      return startX + 90;
+    }
+
+    if (kind === 'wind') {
       const endX = startX + 300;
       const headwind = this.hash(this.hazardCounter * 13) > 0.35;
       this.hazards.push({
@@ -210,18 +312,20 @@ export class TerrainGenerator {
       });
       const midY = this.getGroundHeight(startX + 150);
       this.spawnCoinArc(startX + 60, endX - 40, midY - 105, 3);
-    } else {
-      const endX = startX + 360;
-      this.hazards.push({
-        id: this.nextId++,
-        type: 'lowg',
-        startX,
-        endX,
-        gravityScale: 0.38
-      });
-      const midY = this.getGroundHeight(startX + 180);
-      this.spawnCoinArc(startX + 50, endX - 50, midY - 140, 5);
+      return endX;
     }
+
+    const endX = startX + 360;
+    this.hazards.push({
+      id: this.nextId++,
+      type: 'lowg',
+      startX,
+      endX,
+      gravityScale: 0.38
+    });
+    const midY = this.getGroundHeight(startX + 180);
+    this.spawnCoinArc(startX + 50, endX - 50, midY - 140, 5);
+    return endX;
   }
 
   private spawnCoinArc(startX: number, endX: number, peakY: number, count: number): void {

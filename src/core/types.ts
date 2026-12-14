@@ -55,32 +55,36 @@ export interface UpgradeConfig {
   maxLevel: number;
   baseCost: number;
   growth: number;
+  polyWeight: number;
 }
 
 export const UPGRADE_CONFIGS: Record<UpgradeKey, UpgradeConfig> = {
   torque: {
     key: 'torque',
     label: 'Engine Torque',
-    subtitle: 'Top speed, climb power & air spin',
+    subtitle: 'Top speed, steep hill climb & air flip',
     maxLevel: 8,
-    baseCost: 40,
-    growth: 1.55
+    baseCost: 35,
+    growth: 1.48,
+    polyWeight: 16
   },
   suspension: {
     key: 'suspension',
     label: 'Suspension',
-    subtitle: 'Grip, shock absorption & balance',
+    subtitle: 'Shock damping, oil grip & stability',
     maxLevel: 8,
-    baseCost: 45,
-    growth: 1.55
+    baseCost: 40,
+    growth: 1.48,
+    polyWeight: 18
   },
   cargo: {
     key: 'cargo',
     label: 'Cargo Multiplier',
-    subtitle: '+25% payout per level & extra crates',
+    subtitle: '+30% cash per level & stacked crates',
     maxLevel: 8,
-    baseCost: 55,
-    growth: 1.62
+    baseCost: 50,
+    growth: 1.54,
+    polyWeight: 22
   }
 };
 
@@ -154,6 +158,31 @@ export type HazardZone =
       startX: number;
       endX: number;
       gravityScale: number;
+    }
+  | {
+      id: number;
+      type: 'oil';
+      startX: number;
+      endX: number;
+      triggered: boolean;
+    }
+  | {
+      id: number;
+      type: 'gate';
+      x: number;
+      y: number;
+      smashed: boolean;
+      swingAngle: number;
+      swingVel: number;
+    }
+  | {
+      id: number;
+      type: 'boostpad';
+      x: number;
+      y: number;
+      width: number;
+      triggered: boolean;
+      flashTimer: number;
     };
 
 export interface CoinItem {

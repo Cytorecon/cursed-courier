@@ -10,6 +10,9 @@ export class ShopModal {
   private doubleBtn: HTMLButtonElement;
   private upgradesContainer: HTMLDivElement;
   private skinsContainer: HTMLDivElement;
+  private rewardedPending = false;
+  private rewardedFailed = false;
+  private lastSummaryRef: unknown = null;
 
   constructor(private readonly container: HTMLElement, private readonly engine: GameEngine) {
     this.backdrop = document.createElement('div');
@@ -42,7 +45,17 @@ export class ShopModal {
     this.doubleBtn.style.cssText =
       'padding:10px 16px;border-radius:12px;background:linear-gradient(90deg,#7c3aed,#2563eb);color:#fff;font-weight:900;font-size:14px;display:none;align-items:center;justify-content:center;gap:8px;';
     this.doubleBtn.addEventListener('click', () => {
-      void this.engine.claimRewardedDoubleCash();
+      if (this.rewardedPending) return;
+      this.rewardedPending = true;
+      this.rewardedFailed = false;
+      this.sync();
+      void this.engine.claimRewardedDoubleCash().then((granted) => {
+        this.rewardedPending = false;
+        if (!granted) {
+          this.rewardedFailed = true;
+        }
+        this.sync();
+      });
     });
 
     this.upgradesContainer = document.createElement('div');
@@ -82,6 +95,12 @@ export class ShopModal {
     this.backdrop.style.display = 'flex';
 
     const sum = s.lastSummary;
+    if (sum !== this.lastSummaryRef) {
+      this.lastSummaryRef = sum;
+      this.rewardedPending = false;
+      this.rewardedFailed = false;
+    }
+
     if (sum) {
       const reasonTitle =
         sum.endReason === 'timeout'
@@ -89,12 +108,19 @@ export class ShopModal {
           : sum.endReason === 'pit'
             ? 'BRIDGE SNAPPED!'
             : 'RIG WRECKED!';
-      this.headlineEl.textContent = `${reasonTitle}  +$${sum.baseEarnings}`;
+      const displayEarned = sum.doubledByAd ? sum.baseEarnings * 2 : sum.baseEarnings;
+      this.headlineEl.textContent = `${reasonTitle}  +$${displayEarned}${sum.doubledByAd ? ' (2x!)' : ''}`;
       this.statsEl.textContent = `${sum.distanceMeters}m (Best ${s.saveData.bestDistance}m)  •  ${sum.checkpoints} Deliveries  •  ${sum.flipsLanded} Flips`;
 
       if (!sum.doubledByAd && sum.baseEarnings > 0) {
         this.doubleBtn.style.display = 'flex';
-        this.doubleBtn.textContent = `2x PAYOUT (WATCH AD) -> +$${sum.baseEarnings} BONUS`;
+        this.doubleBtn.disabled = this.rewardedPending;
+        this.doubleBtn.style.opacity = this.rewardedPending ? '0.7' : '1';
+        this.doubleBtn.textContent = this.rewardedPending
+          ? 'LOADING AD...'
+          : this.rewardedFailed
+            ? `AD SKIPPED — RETRY 2x PAYOUT (+$${sum.baseEarnings})`
+            : `2x PAYOUT (WATCH AD) -> +$${sum.baseEarnings} BONUS`;
       } else {
         this.doubleBtn.style.display = 'none';
       }
@@ -121,7 +147,7 @@ export class ShopModal {
       name.textContent = `${cfg.label} (Lv.${level})`;
       name.style.cssText = 'font-weight:800;font-size:14px;color:#f8fafc;';
       const sub = document.createElement('div');
-      sub.textContent = cfg.subtitle;
+      sub.textContent = `${cfg.subtitle} • ${this.formatStatPreview(key, level)}`;
       sub.style.cssText = 'font-size:11px;color:#94a3b8;margin-top:2px;';
 
       const pips = document.createElement('div');
@@ -180,5 +206,15 @@ export class ShopModal {
       });
       this.skinsContainer.appendChild(btn);
     }
+  }
+
+  private formatStatPreview(key: UpgradeKey, level: number): string {
+    if (key === 'torque') {
+      return `${430 + (level - 1) * 48} max`;
+    }
+    if (key === 'suspension') {
+      return `${Math.round(Math.min(68, 16 + (level - 1) * 7.5))}% oil grip`;
+    }
+    return `${(1 + (level - 1) * 0.3).toFixed(2)}x cash`;
   }
 }

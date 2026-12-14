@@ -6,6 +6,9 @@ export interface PhysicsEvents {
   woodSnapped: { x: number; y: number }[];
   springTriggered: { x: number; y: number }[];
   windEntered: { x: number; y: number }[];
+  oilEntered: { x: number; y: number }[];
+  gateSmashed: { x: number; y: number }[];
+  boostPadTriggered: { x: number; y: number }[];
   coinCollected: { x: number; y: number; value: number }[];
   checkpointReached: { x: number; y: number; payout: number }[];
   flipLanded: { x: number; y: number } | null;
@@ -62,17 +65,20 @@ export class PhysicsEngine {
     const torqueLvl = save.upgrades.torque;
     const suspLvl = save.upgrades.suspension;
 
-    const maxDriveSpeed = 440 + (torqueLvl - 1) * 45;
-    const driveAccel = 780 + (torqueLvl - 1) * 95;
+    const maxDriveSpeed = 430 + (torqueLvl - 1) * 48;
+    const driveAccel = 760 + (torqueLvl - 1) * 105;
+    const climbAssist = 1 + (torqueLvl - 1) * 0.08;
     const airTorque = 4.6 + (torqueLvl - 1) * 0.45;
     // Critically/over-damped suspension constants tuned for fixed 240 Hz sub-stepping
-    const springStiffness = 160 + (suspLvl - 1) * 14;
-    const springDamping = 46 + (suspLvl - 1) * 4;
+    const springStiffness = 160 + (suspLvl - 1) * 16;
+    const springDamping = 46 + (suspLvl - 1) * 5;
     const groundAngularDamp = Math.pow(0.04, dt);
+    const oilTraction = Math.min(0.68, 0.16 + (suspLvl - 1) * 0.075);
 
     let activeGravity = BASE_GRAVITY;
     let windForceX = 0;
     let windForceY = 0;
+    let onOilSlick = false;
 
     for (const h of terrain.getHazards()) {
       if (h.type === 'bridge') {
@@ -117,6 +123,41 @@ export class PhysicsEngine {
           truck.squashX = 0.78;
           truck.squashY = 1.24;
           events.springTriggered.push({ x: h.x, y: h.y });
+        }
+      } else if (h.type === 'oil') {
+        if (truck.x >= h.startX && truck.x <= h.endX) {
+          onOilSlick = true;
+          if (!h.triggered) {
+            h.triggered = true;
+            events.oilEntered.push({ x: truck.x, y: truck.y - 32 });
+          }
+        }
+      } else if (h.type === 'gate') {
+        if (h.smashed) {
+          h.swingAngle = Math.min(Math.PI * 0.72, h.swingAngle + h.swingVel * dt);
+          h.swingVel *= Math.pow(0.1, dt);
+        } else if (Math.abs(truck.x - h.x) < 28 && truck.y - 24 < h.y - 10) {
+          h.smashed = true;
+          h.swingVel = 12;
+          const knockResist = Math.min(0.84, 0.65 + (suspLvl - 1) * 0.025);
+          truck.vx *= knockResist;
+          truck.angularVel = clamp(truck.angularVel - (1.8 - (suspLvl - 1) * 0.14), -MAX_ANG_VEL, MAX_ANG_VEL);
+          truck.squashX = 0.84;
+          truck.squashY = 1.18;
+          events.gateSmashed.push({ x: h.x, y: h.y - 38 });
+        }
+      } else if (h.type === 'boostpad') {
+        if (h.triggered && h.flashTimer > 0) {
+          h.flashTimer = Math.max(0, h.flashTimer - dt);
+        }
+        if (!h.triggered && Math.abs(truck.x - h.x) < h.width * 0.58 && Math.abs(truck.y + 22 - h.y) < 36) {
+          h.triggered = true;
+          h.flashTimer = 0.6;
+          truck.vx = Math.max(truck.vx + 280, 680);
+          truck.vy = Math.min(truck.vy, -145);
+          truck.squashX = 1.25;
+          truck.squashY = 0.8;
+          events.boostPadTriggered.push({ x: h.x, y: h.y - 26 });
         }
       }
     }
@@ -204,22 +245,29 @@ export class PhysicsEngine {
       const tx = -avgNormal.ny;
       const ty = avgNormal.nx;
       const speedAlongSlope = truck.vx * tx + truck.vy * ty;
+      const traction = onOilSlick ? oilTraction : 1;
+      const uphillFactor = ty < -0.05 ? climbAssist : 1;
 
       if (input.gas) {
         const boostFactor = input.boost ? 1.28 : 1;
         if (speedAlongSlope < maxDriveSpeed * boostFactor) {
-          truck.vx += tx * driveAccel * boostFactor * dt;
-          truck.vy += ty * driveAccel * boostFactor * dt;
+          truck.vx += tx * driveAccel * boostFactor * traction * uphillFactor * dt;
+          truck.vy += ty * driveAccel * boostFactor * traction * uphillFactor * dt;
         }
         truck.angularVel -= 0.45 * dt;
       } else if (input.brake) {
         if (speedAlongSlope > -180) {
-          truck.vx -= tx * driveAccel * 0.88 * dt;
-          truck.vy -= ty * driveAccel * 0.88 * dt;
+          truck.vx -= tx * driveAccel * 0.88 * traction * dt;
+          truck.vy -= ty * driveAccel * 0.88 * traction * dt;
         }
         truck.angularVel += 0.45 * dt;
-      } else {
+      } else if (!onOilSlick) {
         truck.vx *= Math.pow(0.24, dt);
+      }
+
+      if (onOilSlick && Math.abs(truck.vx) > 60) {
+        const wobble = Math.max(0.4, 1.8 - (suspLvl - 1) * 0.18);
+        truck.angularVel += Math.sin(truck.x * 0.08) * wobble * dt;
       }
 
       const slopeAngle = Math.atan2(ty, tx);
@@ -227,7 +275,8 @@ export class PhysicsEngine {
       while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
       while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
       if (Math.abs(angleDiff) < Math.PI * 0.45) {
-        truck.angularVel += angleDiff * 18 * dt;
+        const stabilize = 16 + (suspLvl - 1) * 3.5;
+        truck.angularVel += angleDiff * stabilize * dt;
       }
 
       truck.angularVel *= groundAngularDamp;

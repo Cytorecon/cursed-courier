@@ -312,6 +312,71 @@ export class CanvasRenderer {
         ctx.lineTo(h.startX + 19, poleY - 46);
         ctx.closePath();
         ctx.fill();
+      } else if (h.type === 'oil' && h.endX >= viewLeft && h.startX <= viewRight) {
+        // Glossy iridescent oil slick hugging terrain contour
+        ctx.strokeStyle = '#1e1b4b';
+        ctx.lineWidth = 9;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let x = h.startX; x <= h.endX; x += 12) {
+          const y = snapshot.terrain.getGroundHeight(x);
+          if (x === h.startX) ctx.moveTo(x, y + 1);
+          else ctx.lineTo(x, y + 1);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let x = h.startX + 8; x <= h.endX - 8; x += 12) {
+          const y = snapshot.terrain.getGroundHeight(x);
+          if (x === h.startX + 8) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      } else if (h.type === 'gate' && h.x + 80 >= viewLeft && h.x - 80 <= viewRight) {
+        ctx.save();
+        ctx.translate(h.x, h.y);
+        // Gantry post
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(-6, -82, 12, 82);
+        // Flashing amber warning beacon
+        const blink = Math.sin(snapshot.elapsedTime * 10) > 0;
+        ctx.fillStyle = blink ? '#facc15' : '#b45309';
+        ctx.beginPath();
+        ctx.arc(0, -86, 6, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Hinged striped toll barrier arm
+        ctx.save();
+        ctx.translate(0, -48);
+        ctx.rotate(-h.swingAngle);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(-38, -6, 76, 12);
+        ctx.fillStyle = '#0f172a';
+        for (let sx = -32; sx <= 24; sx += 18) {
+          ctx.fillRect(sx, -6, 9, 12);
+        }
+        ctx.restore();
+        ctx.restore();
+      } else if (h.type === 'boostpad' && h.x + 80 >= viewLeft && h.x - 80 <= viewRight) {
+        ctx.save();
+        ctx.translate(h.x, h.y);
+        // Flashy fake FINISH arch + turbo chevrons
+        ctx.fillStyle = '#14532d';
+        ctx.fillRect(-h.width * 0.5, -8, h.width, 8);
+        ctx.fillStyle = h.triggered ? '#86efac' : '#22c55e';
+        ctx.fillRect(-h.width * 0.45, -10, h.width * 0.9, 5);
+
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(-4, -84, 6, 84);
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(-32, -84, 66, 22);
+        ctx.fillStyle = '#052e16';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('FINISH >>', 1, -69);
+        ctx.restore();
       }
     }
   }

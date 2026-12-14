@@ -244,6 +244,63 @@ export class AudioSynth {
     this.tone(880, 'sine', now + 0.095, 0.15, 0.22);
   }
 
+  playSkid(): void {
+    if (!this.canPlay() || !this.noiseBuffer) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1600, now);
+    filter.frequency.exponentialRampToValueAtTime(950, now + 0.28);
+    filter.Q.value = 4.2;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain!);
+    src.start(now);
+    src.stop(now + 0.32);
+  }
+
+  playGateSmash(): void {
+    if (!this.canPlay()) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    this.tone(210, 'sawtooth', now, 0.09, 0.24);
+    this.tone(120, 'square', now + 0.03, 0.14, 0.22);
+    this.playWoodSnap();
+  }
+
+  playBoostPad(): void {
+    if (!this.canPlay()) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.22);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1800, now);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain!);
+    osc.start(now);
+    osc.stop(now + 0.28);
+  }
+
   private canPlay(): boolean {
     return Boolean(this.ctx && this.masterGain && !this.suspended && !this.muted);
   }

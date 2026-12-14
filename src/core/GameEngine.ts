@@ -259,6 +259,9 @@ export class GameEngine {
         woodSnapped: [],
         springTriggered: [],
         windEntered: [],
+        oilEntered: [],
+        gateSmashed: [],
+        boostPadTriggered: [],
         coinCollected: [],
         checkpointReached: [],
         flipLanded: null,
@@ -373,6 +376,50 @@ export class GameEngine {
     for (const w of events.windEntered) {
       this.audio.playGust();
       this.particles.spawnPopup(w.x, w.y - 25, 'HEADWIND!', '#38bdf8', 1.05);
+    }
+
+    for (const oil of events.oilEntered) {
+      this.audio.playSkid();
+      this.particles.emitBurst(
+        oil.x,
+        oil.y + 38,
+        8,
+        ['#a855f7', '#312e81', '#0f172a'],
+        [45, 130],
+        [3, 6]
+      );
+      this.particles.spawnPopup(oil.x, oil.y - 24, 'OIL SLICK!', '#c084fc', 1.08);
+    }
+
+    for (const gate of events.gateSmashed) {
+      this.audio.playGateSmash();
+      this.hitStopTimer = 0.03;
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+      this.particles.emitBurst(
+        gate.x,
+        gate.y,
+        12,
+        ['#facc15', '#ef4444', '#1e293b'],
+        [80, 240],
+        [4, 8],
+        520,
+        'rect'
+      );
+      this.particles.spawnPopup(gate.x, gate.y - 25, 'TOLL SMASHED!', '#f87171', 1.15);
+    }
+
+    for (const pad of events.boostPadTriggered) {
+      this.audio.playBoostPad();
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.3);
+      this.particles.emitBurst(
+        pad.x,
+        pad.y,
+        14,
+        ['#4ade80', '#fde047', '#ffffff'],
+        [100, 280],
+        [4, 7]
+      );
+      this.particles.spawnPopup(pad.x, pad.y - 32, 'FAKE FINISH! TURBO!', '#4ade80', 1.2);
     }
 
     for (const coin of events.coinCollected) {
