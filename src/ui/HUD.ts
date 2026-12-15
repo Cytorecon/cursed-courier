@@ -8,6 +8,11 @@ export class HUD {
   private distEl: HTMLSpanElement;
   private timerFill: HTMLDivElement;
   private timerText: HTMLSpanElement;
+  private timerWrap: HTMLDivElement;
+  private nextDropEl: HTMLSpanElement;
+  private pauseOverlay: HTMLDivElement;
+  private lastCheckpointCount = 0;
+  private pulseTimer: number | null = null;
   private muteBtn: HTMLButtonElement;
   private brakePedal: HTMLButtonElement;
   private gasPedal: HTMLButtonElement;
@@ -81,8 +86,9 @@ export class HUD {
     distPill.append(this.distEl);
 
     const timerWrap = document.createElement('div');
+    this.timerWrap = timerWrap;
     timerWrap.style.cssText =
-      'position:relative;width:150px;height:32px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.2);overflow:hidden;display:flex;align-items:center;justify-content:center;';
+      'position:relative;width:150px;height:32px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.2);overflow:hidden;display:flex;align-items:center;justify-content:center;transition:box-shadow 0.15s ease,transform 0.15s ease;';
     this.timerFill = document.createElement('div');
     this.timerFill.style.cssText =
       'position:absolute;left:0;top:0;bottom:0;width:100%;background:linear-gradient(90deg,#22c55e,#eab308);transition:width 0.08s linear;';
@@ -90,7 +96,31 @@ export class HUD {
     this.timerText.style.cssText = 'position:relative;z-index:1;font-weight:900;font-size:14px;color:#fff;text-shadow:0 1px 2px #000;';
     timerWrap.append(this.timerFill, this.timerText);
 
-    topBar.append(cashPill, distPill, timerWrap);
+    const dropPill = document.createElement('div');
+    dropPill.style.cssText =
+      'padding:7px 12px;border-radius:10px;background:rgba(15,23,42,0.82);border:1px solid rgba(74,222,128,0.45);font-weight:900;font-size:13px;color:#4ade80;';
+    this.nextDropEl = document.createElement('span');
+    dropPill.append(this.nextDropEl);
+
+    topBar.append(cashPill, distPill, timerWrap, dropPill);
+
+    // Tap-to-resume overlay for blur/visibility pauses (ads draw their own UI, so not shown for ads)
+    this.pauseOverlay = document.createElement('div');
+    this.pauseOverlay.className = 'interactive';
+    this.pauseOverlay.style.cssText =
+      'position:absolute;inset:0;z-index:25;display:none;align-items:center;justify-content:center;flex-direction:column;gap:8px;background:rgba(2,6,23,0.35);';
+    const pausedTitle = document.createElement('div');
+    pausedTitle.textContent = 'PAUSED';
+    pausedTitle.style.cssText = 'font-size:34px;font-weight:900;letter-spacing:3px;color:#f8fafc;text-shadow:0 3px 0 #0f172a;';
+    const pausedHint = document.createElement('div');
+    pausedHint.textContent = 'Click or tap to resume';
+    pausedHint.style.cssText =
+      'font-size:13px;font-weight:700;color:#cbd5e1;background:rgba(15,23,42,0.8);padding:6px 14px;border-radius:999px;';
+    this.pauseOverlay.append(pausedTitle, pausedHint);
+    this.pauseOverlay.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine.resumeFromUserGesture();
+    });
 
     // Universal tactile pedals (simultaneous pointer/touch + keyboard feedback)
     this.brakePedal = this.createPedal('BRAKE / TILT', 'left:18px;', '#ef4444');
@@ -100,7 +130,7 @@ export class HUD {
     this.bindPedal(this.gasPedal, 'gas');
 
     this.playingHud.append(topBar, this.brakePedal, this.gasPedal);
-    this.root.append(this.muteBtn, this.readyOverlay, this.playingHud);
+    this.root.append(this.muteBtn, this.readyOverlay, this.playingHud, this.pauseOverlay);
     this.container.appendChild(this.root);
 
     this.engine.state.subscribe(() => this.sync());
@@ -147,6 +177,15 @@ export class HUD {
 
     this.readyOverlay.style.display = s.phase === 'ready' ? 'flex' : 'none';
     this.playingHud.style.display = s.phase === 'playing' ? 'block' : 'none';
+    this.pauseOverlay.style.display =
+      s.phase === 'playing' && s.suspended && !s.isSuspendedBy('ad') ? 'flex' : 'none';
+
+    if (s.phase !== 'playing') {
+      this.lastCheckpointCount = 0;
+    } else if (s.runCheckpoints > this.lastCheckpointCount) {
+      this.lastCheckpointCount = s.runCheckpoints;
+      this.pulseTimerBar();
+    }
 
     if (s.phase === 'playing') {
       const totalRunCash = s.saveData.cash + s.runEarnings;
@@ -160,6 +199,19 @@ export class HUD {
           ? 'linear-gradient(90deg,#ef4444,#f97316)'
           : 'linear-gradient(90deg,#22c55e,#eab308)';
       this.timerText.textContent = `${s.runTimeRemaining.toFixed(1)}s`;
+      this.nextDropEl.textContent = s.runNextCheckpointMeters > 0 ? `NEXT DROP ${s.runNextCheckpointMeters}m` : 'NEXT DROP —';
     }
+  }
+
+  /** Green glow + pop on the timer when a delivery adds bonus seconds. */
+  private pulseTimerBar(): void {
+    this.timerWrap.style.boxShadow = '0 0 0 3px #4ade80, 0 0 18px rgba(74,222,128,0.8)';
+    this.timerWrap.style.transform = 'scale(1.12)';
+    if (this.pulseTimer !== null) window.clearTimeout(this.pulseTimer);
+    this.pulseTimer = window.setTimeout(() => {
+      this.timerWrap.style.boxShadow = 'none';
+      this.timerWrap.style.transform = 'scale(1)';
+      this.pulseTimer = null;
+    }, 420);
   }
 }

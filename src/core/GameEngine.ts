@@ -1,10 +1,22 @@
-import type { PlatformAdapter } from '../platform/PlatformAdapter';
+import type { PlatformPort } from './PlatformPort';
 import { AudioSynth } from './AudioSynth';
 import { GameStateStore, SAVE_STORAGE_KEY } from './GameState';
 import { ParticleSystem } from './Particles';
 import { PhysicsEngine, type PhysicsEvents } from './PhysicsEngine';
 import { PIXELS_PER_METER, TerrainGenerator } from './TerrainGenerator';
-import type { InputState, SkinId, TruckState, UpgradeKey } from './types';
+import type { GamePhase, InputState, SkinId, TruckState, UpgradeKey } from './types';
+
+/** Midroll pacing: at most one commercial break every N completed runs AND every N ms (any ad counts). */
+export const MIDROLL_EVERY_RUNS = 3;
+export const MIDROLL_MIN_GAP_MS = 45000;
+/** Ignore retry input briefly after a run ends so held keys / stray taps can't skip the summary. */
+const SUMMARY_LOCK_CRASH_MS = 650;
+const SUMMARY_LOCK_TIMEOUT_MS = 300;
+
+export interface ScreenFlash {
+  color: string;
+  alpha: number;
+}
 
 export interface RenderSnapshot {
   truck: TruckState;
@@ -17,6 +29,10 @@ export interface RenderSnapshot {
   elapsedTime: number;
   inLowG: boolean;
   inWind: boolean;
+  phase: GamePhase;
+  timeRemaining: number;
+  boosting: boolean;
+  flash: ScreenFlash | null;
 }
 
 export class GameEngine {
@@ -39,9 +55,17 @@ export class GameEngine {
   private exhaustTimer = 0;
   private cameraX = 0;
   private cameraY = 260;
+  private transitionPending = false;
+  private rewardedPending = false;
+  private runsSinceMidroll = 0;
+  private lastAdAtMs = Number.NEGATIVE_INFINITY;
+  private summaryShownAtMs = 0;
+  private flashColor = '#ffffff';
+  private flashTimer = 0;
+  private flashDuration = 1;
   private renderCallback: ((snapshot: RenderSnapshot) => void) | null = null;
 
-  constructor(private readonly platform: PlatformAdapter) {
+  constructor(private readonly platform: PlatformPort) {
     this.state = new GameStateStore();
     this.audio = new AudioSynth();
     this.terrain = new TerrainGenerator();
@@ -55,9 +79,15 @@ export class GameEngine {
 
     this.state.onSuspendChange((suspended) => {
       this.audio.setSuspended(suspended);
+      this.audio.setMuted(this.state.isEffectivelyMuted());
       if (suspended) {
         this.clearInputs();
+        // Portals expect gameplayStop whenever the player can't actively play (ads, hidden tab, blur)
+        this.platform.gameplayStop();
       } else {
+        if (this.state.phase === 'playing') {
+          this.platform.gameplayStart();
+        }
         // Ignore the first frame delta after unpausing so physics never tunnels
         this.resetTiming = true;
         this.physicsAccum = 0;
@@ -68,7 +98,7 @@ export class GameEngine {
 
   async boot(): Promise<void> {
     await this.platform.init({
-      onSuspendChange: (suspended) => this.state.setSuspended(suspended),
+      onSuspendChange: (suspended) => this.state.setSuspended(suspended, 'ad'),
       onMuteChange: (muted) => {
         this.state.setPlatformMuted(muted);
         this.audio.setMuted(this.state.isEffectivelyMuted());
@@ -116,6 +146,11 @@ export class GameEngine {
     this.audio.setMuted(this.state.isEffectivelyMuted());
   }
 
+  /** A real pointer/key gesture proves the game window has focus again, so lift any blur pause. */
+  resumeFromUserGesture(): void {
+    this.state.setSuspended(false, 'blur');
+  }
+
   clearInputs(): void {
     this.input.gas = false;
     this.input.brake = false;
@@ -139,25 +174,97 @@ export class GameEngine {
     this.state.runCoins = 0;
     this.state.runFlips = 0;
     this.state.runDistanceMeters = 0;
+    this.state.runNextCheckpointMeters = 0;
     this.state.lastSummary = null;
+    this.flashTimer = 0;
     this.state.notify();
 
-    this.platform.gameplayStart();
+    if (!this.state.suspended) {
+      this.platform.gameplayStart();
+    }
   }
 
-  async triggerPlayAgain(): Promise<void> {
-    this.unlockAudio();
-    if (this.state.saveData.runsCompleted > 0 && this.state.saveData.runsCompleted % 3 === 0) {
-      await this.platform.showMidroll();
+  isTransitionPending(): boolean {
+    return this.transitionPending;
+  }
+
+  canShowRewarded(): boolean {
+    return this.platform.canShowAds();
+  }
+
+  /** How long retry input stays locked after the summary appears (longer after a crash so it reads). */
+  getSummaryInputLockMs(): number {
+    const reason = this.state.lastSummary?.endReason;
+    return reason === 'crashed' || reason === 'pit' ? SUMMARY_LOCK_CRASH_MS : SUMMARY_LOCK_TIMEOUT_MS;
+  }
+
+  canQuickRetry(now = performance.now()): boolean {
+    return (
+      this.state.phase === 'summary' &&
+      !this.state.suspended &&
+      !this.transitionPending &&
+      !this.rewardedPending &&
+      now - this.summaryShownAtMs >= this.getSummaryInputLockMs()
+    );
+  }
+
+  isMidrollDue(now = performance.now()): boolean {
+    return (
+      this.runsSinceMidroll >= MIDROLL_EVERY_RUNS &&
+      now - this.lastAdAtMs >= MIDROLL_MIN_GAP_MS &&
+      this.platform.canShowAds()
+    );
+  }
+
+  /** Single-click / single-key retry from the summary screen (plays a paced midroll first if due). */
+  async triggerPlayAgain(): Promise<boolean> {
+    const now = performance.now();
+    if (!this.canQuickRetry(now)) return false;
+    this.transitionPending = true;
+    this.state.notify();
+    try {
+      this.unlockAudio();
+      if (this.isMidrollDue(now)) {
+        this.runsSinceMidroll = 0;
+        this.lastAdAtMs = now;
+        await this.platform.showMidroll();
+      }
+      this.startRun();
+      return true;
+    } finally {
+      this.transitionPending = false;
+      this.state.notify();
     }
-    this.startRun();
   }
 
   async claimRewardedDoubleCash(): Promise<boolean> {
     const summary = this.state.lastSummary;
-    if (!summary || summary.doubledByAd || summary.baseEarnings <= 0) return false;
-    const granted = await this.platform.showRewarded();
-    if (!granted) return false;
+    if (
+      !summary ||
+      summary.doubledByAd ||
+      summary.baseEarnings <= 0 ||
+      this.rewardedPending ||
+      this.transitionPending ||
+      this.state.phase !== 'summary'
+    ) {
+      return false;
+    }
+    this.rewardedPending = true;
+    let granted = false;
+    try {
+      granted = await this.platform.showRewarded();
+    } catch {
+      granted = false;
+    } finally {
+      this.rewardedPending = false;
+      // A rewarded ad also counts toward pacing so players never see two ads back-to-back
+      this.lastAdAtMs = performance.now();
+    }
+    // Guard against the summary changing underneath a slow ad
+    if (!granted || this.state.lastSummary !== summary || summary.doubledByAd) {
+      this.state.notify();
+      return false;
+    }
 
     this.state.saveData.cash += summary.baseEarnings;
     summary.doubledByAd = true;
@@ -231,6 +338,7 @@ export class GameEngine {
     }
 
     this.shakeTrauma = Math.max(0, this.shakeTrauma - rawDt * 1.9);
+    this.flashTimer = Math.max(0, this.flashTimer - rawDt);
 
     if (this.state.phase === 'ready') {
       // Live idle preview animation before player presses PLAY
@@ -239,7 +347,7 @@ export class GameEngine {
       this.exhaustTimer += rawDt;
       if (this.exhaustTimer > 0.2) {
         this.exhaustTimer = 0;
-        this.particles.emitExhaust(this.truck.x - 42, this.truck.y + 8, 0, false);
+        this.particles.emitExhaust(this.truck.x - 42, this.truck.y + 8, 0, false, this.state.saveData.activeSkin);
       }
       this.particles.update(rawDt);
       this.audio.updateEngine(0.05, false, false);
@@ -286,6 +394,7 @@ export class GameEngine {
 
       const meters = Math.max(0, Math.floor((this.truck.x - 95) / PIXELS_PER_METER));
       this.state.runDistanceMeters = Math.max(this.state.runDistanceMeters, meters);
+      this.state.runNextCheckpointMeters = this.computeNextCheckpointMeters();
 
       // Exhaust & tire dirt particles
       this.exhaustTimer += rawDt;
@@ -295,7 +404,13 @@ export class GameEngine {
         const sin = Math.sin(this.truck.angle);
         const exX = this.truck.x - 42 * cos - 8 * sin;
         const exY = this.truck.y - 42 * sin + 8 * cos;
-        this.particles.emitExhaust(exX, exY, this.truck.vx * 0.25, this.input.boost);
+        this.particles.emitExhaust(
+          exX,
+          exY,
+          this.truck.vx * 0.25,
+          this.input.boost,
+          this.state.saveData.activeSkin
+        );
 
         if ((this.truck.rearGrounded || this.truck.frontGrounded) && Math.abs(this.truck.vx) > 95) {
           this.particles.emitBurst(
@@ -458,6 +573,7 @@ export class GameEngine {
         'rect'
       );
       this.particles.spawnPopup(cp.x, cp.y - 25, `DELIVERY +$${earned} (+3.5s)`, '#4ade80', 1.25);
+      this.triggerFlash('#4ade80', 0.45);
     }
 
     if (events.flipLanded) {
@@ -477,6 +593,7 @@ export class GameEngine {
       this.audio.playCrash();
       this.hitStopTimer = 0.085;
       this.shakeTrauma = 1;
+      this.triggerFlash('#ef4444', 0.5);
       this.particles.emitBurst(
         this.truck.x,
         this.truck.y,
@@ -495,6 +612,7 @@ export class GameEngine {
     const distBonus = Math.round(this.state.runDistanceMeters * 0.3 * this.state.getCargoMultiplier());
     const totalBase = Math.max(15, this.state.runEarnings + distBonus);
 
+    const previousBest = this.state.saveData.bestDistance;
     this.state.saveData.cash += totalBase;
     this.state.saveData.bestDistance = Math.max(this.state.saveData.bestDistance, this.state.runDistanceMeters);
     this.state.saveData.runsCompleted += 1;
@@ -506,11 +624,30 @@ export class GameEngine {
       flipsLanded: this.state.runFlips,
       baseEarnings: totalBase,
       endReason: reason,
-      doubledByAd: false
+      doubledByAd: false,
+      newBest: this.state.runDistanceMeters > previousBest && this.state.runDistanceMeters > 0
     };
+    this.runsSinceMidroll += 1;
+    this.summaryShownAtMs = performance.now();
     this.state.phase = 'summary';
     this.state.notify();
     void this.persistSave();
+  }
+
+  private triggerFlash(color: string, duration: number): void {
+    this.flashColor = color;
+    this.flashDuration = duration;
+    this.flashTimer = duration;
+  }
+
+  private computeNextCheckpointMeters(): number {
+    let best = Number.POSITIVE_INFINITY;
+    for (const cp of this.terrain.getCheckpoints()) {
+      if (!cp.reached && cp.x > this.truck.x && cp.x < best) {
+        best = cp.x;
+      }
+    }
+    return Number.isFinite(best) ? Math.ceil((best - this.truck.x) / PIXELS_PER_METER) : 0;
   }
 
   private updateCamera(dt: number): void {
@@ -548,7 +685,14 @@ export class GameEngine {
       shakeY,
       elapsedTime: this.elapsedTime,
       inLowG,
-      inWind
+      inWind,
+      phase: this.state.phase,
+      timeRemaining: this.state.runTimeRemaining,
+      boosting: this.state.phase === 'playing' && this.input.boost && this.input.gas,
+      flash:
+        this.flashTimer > 0
+          ? { color: this.flashColor, alpha: (this.flashTimer / this.flashDuration) * 0.35 }
+          : null
     });
   }
 }

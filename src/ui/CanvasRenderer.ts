@@ -1,6 +1,20 @@
 import type { RenderSnapshot } from '../core/GameEngine';
 import { PIXELS_PER_METER } from '../core/TerrainGenerator';
-import { SKINS, type SkinDef, type SkinId } from '../core/types';
+import type { HazardZone, SkinId } from '../core/types';
+import { drawVehicle } from './VehicleArt';
+
+/** How far ahead (world px) an upcoming hazard starts being telegraphed on the HUD. */
+const HAZARD_WARN_DISTANCE = 950;
+
+const HAZARD_WARNINGS: Record<HazardZone['type'], { label: string; color: string }> = {
+  bridge: { label: 'WEAK BRIDGE', color: '#f87171' },
+  spring: { label: 'LAUNCH SPRING', color: '#fb923c' },
+  wind: { label: 'HEADWIND', color: '#38bdf8' },
+  lowg: { label: 'LOW-G ZONE', color: '#c084fc' },
+  oil: { label: 'OIL SLICK', color: '#c084fc' },
+  gate: { label: 'TOLL GATE', color: '#facc15' },
+  boostpad: { label: 'FINISH LINE?!', color: '#4ade80' }
+};
 
 export class CanvasRenderer {
   private ctx: CanvasRenderingContext2D;
@@ -58,10 +72,33 @@ export class CanvasRenderer {
 
     ctx.restore();
 
-    if (snapshot.inLowG) {
-      this.drawZoneBadge(ctx, 'LOW-G ANOMALY', '#a855f7');
-    } else if (snapshot.inWind) {
-      this.drawZoneBadge(ctx, 'GALE HEADWIND', '#0ea5e9');
+    if (snapshot.phase === 'playing') {
+      if (snapshot.inLowG) {
+        this.drawZoneBadge(ctx, 'LOW-G ANOMALY', '#a855f7', 1);
+      } else if (snapshot.inWind) {
+        this.drawZoneBadge(ctx, 'GALE HEADWIND', '#0ea5e9', 1);
+      } else {
+        this.drawHazardAhead(ctx, snapshot);
+      }
+      this.drawLowTimeVignette(ctx, snapshot);
+    }
+
+    if (snapshot.flash) {
+      ctx.save();
+      ctx.globalAlpha = snapshot.flash.alpha;
+      const edge = ctx.createRadialGradient(
+        this.width * 0.5,
+        this.height * 0.5,
+        Math.min(this.width, this.height) * 0.25,
+        this.width * 0.5,
+        this.height * 0.5,
+        Math.max(this.width, this.height) * 0.75
+      );
+      edge.addColorStop(0, 'rgba(0,0,0,0)');
+      edge.addColorStop(1, snapshot.flash.color);
+      ctx.fillStyle = edge;
+      ctx.fillRect(0, 0, this.width, this.height);
+      ctx.restore();
     }
 
     if (suspended) {
@@ -265,6 +302,30 @@ export class CanvasRenderer {
   ): void {
     for (const h of snapshot.terrain.getHazards()) {
       if (h.type === 'bridge' && h.endX >= viewLeft && h.startX <= viewRight) {
+        // Canyon cliff walls & support pilings under collapsing bridge
+        const yLeft = snapshot.terrain.getGroundHeight(h.startX);
+        const yRight = snapshot.terrain.getGroundHeight(h.endX);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(h.startX - 4, yLeft, 12, 420);
+        ctx.fillRect(h.endX - 8, yRight, 12, 420);
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(h.startX + 4, yLeft + 6, 8, 120);
+        ctx.fillRect(h.endX - 12, yRight + 6, 8, 120);
+
+        // Roadside warning sign before the span: red while intact, grey once it has collapsed
+        const intact = h.planks.some((p) => !p.fallen);
+        const signX = h.startX - 46;
+        const signY = snapshot.terrain.getGroundHeight(signX);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(signX - 2, signY - 46, 4, 46);
+        ctx.fillStyle = intact ? '#dc2626' : '#64748b';
+        ctx.fillRect(signX - 20, signY - 66, 40, 22);
+        ctx.fillStyle = '#fef2f2';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('WEAK', signX, signY - 57);
+        ctx.fillText('BRIDGE', signX, signY - 47);
+
         for (const plank of h.planks) {
           ctx.save();
           const drawY = plank.fallen ? plank.fallY : plank.y;
@@ -297,6 +358,18 @@ export class CanvasRenderer {
         ctx.fillRect(-h.width * 0.5, -18 - lift, h.width, 8);
         ctx.fillStyle = '#fef08a';
         ctx.fillRect(-h.width * 0.35, -18 - lift, h.width * 0.7, 3);
+
+        // Telegraphing bounce chevron when armed
+        if (!h.triggered) {
+          const bob = Math.sin(snapshot.elapsedTime * 8) * 4;
+          ctx.fillStyle = '#fb923c';
+          ctx.beginPath();
+          ctx.moveTo(0, -40 + bob);
+          ctx.lineTo(-8, -29 + bob);
+          ctx.lineTo(8, -29 + bob);
+          ctx.closePath();
+          ctx.fill();
+        }
         ctx.restore();
       } else if (h.type === 'wind' && h.endX >= viewLeft && h.startX <= viewRight) {
         const poleY = snapshot.terrain.getGroundHeight(h.startX + 18);
@@ -313,6 +386,18 @@ export class CanvasRenderer {
         ctx.closePath();
         ctx.fill();
       } else if (h.type === 'oil' && h.endX >= viewLeft && h.startX <= viewRight) {
+        // Warning sign ahead of slick
+        const signY = snapshot.terrain.getGroundHeight(h.startX - 10);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(h.startX - 12, signY - 38, 4, 38);
+        ctx.fillStyle = '#a855f7';
+        ctx.beginPath();
+        ctx.moveTo(h.startX - 10, signY - 54);
+        ctx.lineTo(h.startX - 22, signY - 34);
+        ctx.lineTo(h.startX + 2, signY - 34);
+        ctx.closePath();
+        ctx.fill();
+
         // Glossy iridescent oil slick hugging terrain contour
         ctx.strokeStyle = '#1e1b4b';
         ctx.lineWidth = 9;
@@ -325,7 +410,7 @@ export class CanvasRenderer {
         }
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.78)';
         ctx.lineWidth = 3;
         ctx.beginPath();
         for (let x = h.startX + 8; x <= h.endX - 8; x += 12) {
@@ -337,17 +422,14 @@ export class CanvasRenderer {
       } else if (h.type === 'gate' && h.x + 80 >= viewLeft && h.x - 80 <= viewRight) {
         ctx.save();
         ctx.translate(h.x, h.y);
-        // Gantry post
         ctx.fillStyle = '#334155';
         ctx.fillRect(-6, -82, 12, 82);
-        // Flashing amber warning beacon
         const blink = Math.sin(snapshot.elapsedTime * 10) > 0;
         ctx.fillStyle = blink ? '#facc15' : '#b45309';
         ctx.beginPath();
         ctx.arc(0, -86, 6, 0, Math.PI * 2);
         ctx.fill();
 
-        // Hinged striped toll barrier arm
         ctx.save();
         ctx.translate(0, -48);
         ctx.rotate(-h.swingAngle);
@@ -362,7 +444,6 @@ export class CanvasRenderer {
       } else if (h.type === 'boostpad' && h.x + 80 >= viewLeft && h.x - 80 <= viewRight) {
         ctx.save();
         ctx.translate(h.x, h.y);
-        // Flashy fake FINISH arch + turbo chevrons
         ctx.fillStyle = '#14532d';
         ctx.fillRect(-h.width * 0.5, -8, h.width, 8);
         ctx.fillStyle = h.triggered ? '#86efac' : '#22c55e';
@@ -391,15 +472,21 @@ export class CanvasRenderer {
       if (cp.x < viewLeft || cp.x > viewRight) continue;
       ctx.save();
       ctx.translate(cp.x, cp.y);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(-3, -88, 6, 88);
 
+      // Vertical beacon guide beam
+      ctx.fillStyle = cp.reached ? 'rgba(34, 197, 94, 0.14)' : 'rgba(250, 204, 21, 0.12)';
+      ctx.fillRect(-10, -240, 20, 240);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(-3, -92, 6, 92);
+
+      const flutter = Math.sin(snapshot.elapsedTime * 9) * 2;
       ctx.fillStyle = cp.reached ? '#22c55e' : '#facc15';
-      ctx.fillRect(3, -86, 44, 24);
+      ctx.fillRect(3, -90 + flutter * 0.3, 48, 25);
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 11px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(cp.reached ? 'PAID' : `+$${cp.payout}`, 25, -70);
+      ctx.fillText(cp.reached ? 'PAID!' : `+$${cp.payout}`, 27, -73 + flutter * 0.3);
       ctx.restore();
     }
   }
@@ -438,117 +525,18 @@ export class CanvasRenderer {
     cargoLevel: number
   ): void {
     const t = snapshot.truck;
-    const skin: SkinDef = SKINS.find((s) => s.id === activeSkinId) ?? SKINS[0];
-
     ctx.save();
     ctx.translate(t.x, t.y);
     ctx.rotate(t.angle);
     ctx.scale(t.squashX, t.squashY);
-
-    // Suspension struts
-    const rearWheelY = 20 - t.rearCompression * 7;
-    const frontWheelY = 20 - t.frontCompression * 7;
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(-26, 4);
-    ctx.lineTo(-31, rearWheelY);
-    ctx.moveTo(26, 4);
-    ctx.lineTo(31, frontWheelY);
-    ctx.stroke();
-
-    // Stacked cargo crates in truck bed (scales with Cargo Multiplier level)
-    const crates = Math.min(4, 1 + Math.floor(cargoLevel / 2));
-    for (let i = 0; i < crates; i++) {
-      const cx = -34 + (i % 2) * 14;
-      const cy = -18 - Math.floor(i / 2) * 12;
-      ctx.fillStyle = i % 2 === 0 ? '#d97706' : '#b45309';
-      ctx.fillRect(cx, cy, 13, 12);
-      ctx.strokeStyle = '#fde68a';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(cx, cy, 13, 12);
-    }
-
-    // Truck bed + body
-    ctx.fillStyle = skin.bodyColor;
-    ctx.beginPath();
-    ctx.roundRect(-42, -8, 66, 20, 4);
-    ctx.fill();
-
-    // Cab
-    ctx.fillStyle = skin.cabColor;
-    ctx.beginPath();
-    ctx.roundRect(6, -24, 34, 24, [8, 10, 4, 4]);
-    ctx.fill();
-
-    // Windshield
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.moveTo(16, -20);
-    ctx.lineTo(34, -20);
-    ctx.lineTo(38, -8);
-    ctx.lineTo(16, -8);
-    ctx.closePath();
-    ctx.fill();
-
-    // Accent racing stripe & bumper
-    ctx.fillStyle = skin.accentColor;
-    ctx.fillRect(-38, -2, 76, 4);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(36, 4, 8, 8);
-    ctx.fillRect(-45, 4, 6, 8);
-
-    // Headlight beam
-    ctx.fillStyle = 'rgba(254, 240, 138, 0.25)';
-    ctx.beginPath();
-    ctx.moveTo(42, -2);
-    ctx.lineTo(118, -22);
-    ctx.lineTo(118, 18);
-    ctx.closePath();
-    ctx.fill();
-
-    // Wheels
-    this.drawWheel(ctx, -31, rearWheelY, 13, t.wheelRot, skin.accentColor);
-    this.drawWheel(ctx, 31, frontWheelY, 13, t.wheelRot, skin.accentColor);
-
-    ctx.restore();
-  }
-
-  private drawWheel(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    radius: number,
-    rot: number,
-    rimColor: string
-  ): void {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rot);
-
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-
-    ctx.fillStyle = rimColor;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.45, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-radius * 0.4, 0);
-    ctx.lineTo(radius * 0.4, 0);
-    ctx.moveTo(0, -radius * 0.4);
-    ctx.lineTo(0, radius * 0.4);
-    ctx.stroke();
-
+    drawVehicle(ctx, activeSkinId, {
+      wheelRot: t.wheelRot,
+      rearCompression: t.rearCompression,
+      frontCompression: t.frontCompression,
+      cargoLevel,
+      time: snapshot.elapsedTime,
+      boosting: snapshot.boosting
+    });
     ctx.restore();
   }
 
@@ -556,10 +544,23 @@ export class CanvasRenderer {
     for (const p of snapshot.particles.particles) {
       ctx.save();
       ctx.globalAlpha = p.alpha;
+      if (p.glow) ctx.globalCompositeOperation = 'lighter';
       ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
       ctx.fillStyle = p.color;
-      if (p.shape === 'rect') {
+      if (p.shape === 'spark') {
+        // Streak aligned with velocity
+        ctx.rotate(Math.atan2(p.vy, p.vx));
+        ctx.fillRect(-p.size, -1.2, p.size * 2, 2.4);
+      } else if (p.shape === 'peel') {
+        ctx.rotate(p.rot);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * 0.5, Math.PI * 0.1, Math.PI * 0.9);
+        ctx.stroke();
+      } else if (p.shape === 'rect') {
+        ctx.rotate(p.rot);
         ctx.fillRect(-p.size * 0.5, -p.size * 0.5, p.size, p.size * 0.7);
       } else {
         ctx.beginPath();
@@ -586,14 +587,59 @@ export class CanvasRenderer {
     }
   }
 
-  private drawZoneBadge(ctx: CanvasRenderingContext2D, label: string, color: string): void {
+  /** Telegraphs the nearest upcoming hazard with a pulsing badge that intensifies as it approaches. */
+  private drawHazardAhead(ctx: CanvasRenderingContext2D, snapshot: RenderSnapshot): void {
+    const truckX = snapshot.truck.x;
+    let nearest: HazardZone | null = null;
+    let nearestDist = HAZARD_WARN_DISTANCE;
+    for (const h of snapshot.terrain.getHazards()) {
+      const startX = 'startX' in h ? h.startX : h.x - ('width' in h ? h.width * 0.5 : 20);
+      const dist = startX - truckX;
+      if (dist > 60 && dist < nearestDist) {
+        nearest = h;
+        nearestDist = dist;
+      }
+    }
+    if (!nearest) return;
+    const warn = HAZARD_WARNINGS[nearest.type];
+    const closeness = 1 - nearestDist / HAZARD_WARN_DISTANCE;
+    const pulse = 0.55 + 0.45 * Math.abs(Math.sin(snapshot.elapsedTime * (4 + closeness * 8)));
+    const meters = Math.max(1, Math.round(nearestDist / PIXELS_PER_METER));
+    this.drawZoneBadge(ctx, `\u26A0 ${warn.label}  ${meters}m`, warn.color, Math.min(1, 0.35 + closeness) * pulse);
+  }
+
+  private drawLowTimeVignette(ctx: CanvasRenderingContext2D, snapshot: RenderSnapshot): void {
+    if (snapshot.timeRemaining > 5) return;
+    const urgency = 1 - snapshot.timeRemaining / 5;
+    const pulse = 0.5 + 0.5 * Math.sin(snapshot.elapsedTime * (6 + urgency * 6));
     ctx.save();
+    ctx.globalAlpha = 0.12 + urgency * 0.2 * pulse;
+    const grad = ctx.createRadialGradient(
+      this.width * 0.5,
+      this.height * 0.5,
+      Math.min(this.width, this.height) * 0.35,
+      this.width * 0.5,
+      this.height * 0.5,
+      Math.max(this.width, this.height) * 0.7
+    );
+    grad.addColorStop(0, 'rgba(239, 68, 68, 0)');
+    grad.addColorStop(1, 'rgba(239, 68, 68, 1)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, this.width, this.height);
+    ctx.restore();
+  }
+
+  private drawZoneBadge(ctx: CanvasRenderingContext2D, label: string, color: string, alpha: number): void {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 12px sans-serif';
     ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
-    const w = 178;
+    const w = Math.max(178, ctx.measureText(label).width + 36);
     const x = (this.width - w) * 0.5;
-    const y = 70;
+    // HUD pills wrap onto two rows on narrow/portrait screens, so drop the badge below them
+    const y = this.width < 620 ? 112 : 70;
     ctx.beginPath();
     ctx.roundRect(x, y, w, 28, 14);
     ctx.fill();

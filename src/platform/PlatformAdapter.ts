@@ -1,3 +1,7 @@
+import type { PlatformCallbacks, PlatformPort } from '../core/PlatformPort';
+
+export type { PlatformCallbacks };
+
 export type PlatformId = 'mock' | 'gh' | 'poki' | 'cg';
 
 export interface MockAdEvent {
@@ -7,22 +11,9 @@ export interface MockAdEvent {
   resolveChoice?: (granted: boolean) => void;
 }
 
-export interface PlatformCallbacks {
-  onSuspendChange: (suspended: boolean) => void;
-  onMuteChange?: (muted: boolean) => void;
-}
-
-export interface PlatformAdapter {
+/** Portal adapter = the core `PlatformPort` lifecycle contract plus identity and mock/debug hooks. */
+export interface PlatformAdapter extends PlatformPort {
   readonly id: PlatformId;
-  init(callbacks: PlatformCallbacks): Promise<void>;
-  loadingFinished(): void;
-  gameplayStart(): void;
-  gameplayStop(): void;
-  showMidroll(): Promise<void>;
-  showRewarded(): Promise<boolean>;
-  save(key: string, value: string): Promise<void>;
-  load(key: string): Promise<string | null>;
-  isMuted(): boolean;
   setDebugMute?(muted: boolean): void;
   onMockAdState?(listener: (event: MockAdEvent) => void): () => void;
   getLastLifecycleEvent?(): string;

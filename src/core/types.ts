@@ -111,6 +111,7 @@ export interface RunSummary {
   baseEarnings: number;
   endReason: 'timeout' | 'crashed' | 'pit';
   doubledByAd: boolean;
+  newBest: boolean;
 }
 
 export interface BridgePlank {

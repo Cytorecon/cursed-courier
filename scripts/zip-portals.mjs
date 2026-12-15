@@ -28,7 +28,7 @@ function collectFiles(dir, rootDir = dir) {
   return files;
 }
 
-async function zipDirectory(sourceDir, outZipPath) {
+async function zipDirectory(sourceDir, outZipPath, limitBytes) {
   const zip = new JSZip();
   for (const file of collectFiles(sourceDir)) {
     zip.file(file.relPath, readFileSync(file.fullPath));
@@ -39,12 +39,27 @@ async function zipDirectory(sourceDir, outZipPath) {
     compressionOptions: { level: 9 }
   });
   writeFileSync(outZipPath, buffer);
-  console.log(`[zip:portals] Created ${outZipPath} (${(buffer.length / 1024).toFixed(1)} KB)`);
+  console.log(
+    `[zip:portals] Created ${outZipPath} (${(buffer.length / 1024).toFixed(1)} KB, ` +
+      `${((buffer.length / limitBytes) * 100).toFixed(2)}% of ${limitBytes / 1024 / 1024} MB portal limit)`
+  );
+  if (buffer.length > limitBytes) {
+    console.error(`[zip:portals] ERROR: ${outZipPath} exceeds the portal upload limit.`);
+    process.exit(1);
+  }
 }
 
 runBuild('poki');
 runBuild('cg');
 
 mkdirSync(join(process.cwd(), 'release'), { recursive: true });
-await zipDirectory(join(process.cwd(), 'dist-poki'), join(process.cwd(), 'release', 'cursed-courier-poki.zip'));
-await zipDirectory(join(process.cwd(), 'dist-cg'), join(process.cwd(), 'release', 'cursed-courier-cg.zip'));
+await zipDirectory(
+  join(process.cwd(), 'dist-poki'),
+  join(process.cwd(), 'release', 'cursed-courier-poki.zip'),
+  8 * 1024 * 1024
+);
+await zipDirectory(
+  join(process.cwd(), 'dist-cg'),
+  join(process.cwd(), 'release', 'cursed-courier-cg.zip'),
+  20 * 1024 * 1024
+);

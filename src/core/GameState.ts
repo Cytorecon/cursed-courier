@@ -10,6 +10,12 @@ import {
 
 const SAVE_STORAGE_KEY = 'cursed_courier_save_v1';
 
+/**
+ * Independent reasons the simulation can be frozen. The game stays suspended while ANY reason is
+ * active, so an ad finishing while the tab is hidden (or a tab returning mid-ad) never resumes early.
+ */
+export type SuspendReason = 'ad' | 'hidden' | 'blur' | 'external';
+
 export function createDefaultSave(): SaveData {
   return {
     cash: 0,
@@ -48,8 +54,11 @@ export class GameStateStore {
   runCoins = 0;
   runFlips = 0;
   runDistanceMeters = 0;
+  /** Meters until the next unpaid delivery checkpoint (0 when none generated ahead). */
+  runNextCheckpointMeters = 0;
   lastSummary: RunSummary | null = null;
 
+  private suspendReasons = new Set<SuspendReason>();
   private listeners = new Set<() => void>();
   private suspendListeners = new Set<(suspended: boolean) => void>();
 
@@ -61,17 +70,27 @@ export class GameStateStore {
    * Deterministic global pause & audio mute hook required by portal QA.
    * Freezes simulation delta-time accumulator and suspends AudioContext immediately.
    */
-  static setSuspended(suspended: boolean): void {
-    GameStateStore.activeInstance?.setSuspended(suspended);
+  static setSuspended(suspended: boolean, reason: SuspendReason = 'external'): void {
+    GameStateStore.activeInstance?.setSuspended(suspended, reason);
   }
 
-  setSuspended(suspended: boolean): void {
-    if (this.suspended === suspended) return;
-    this.suspended = suspended;
+  setSuspended(suspended: boolean, reason: SuspendReason = 'external'): void {
+    if (suspended) {
+      this.suspendReasons.add(reason);
+    } else {
+      this.suspendReasons.delete(reason);
+    }
+    const next = this.suspendReasons.size > 0;
+    if (this.suspended === next) return;
+    this.suspended = next;
     for (const listener of this.suspendListeners) {
-      listener(suspended);
+      listener(next);
     }
     this.notify();
+  }
+
+  isSuspendedBy(reason: SuspendReason): boolean {
+    return this.suspendReasons.has(reason);
   }
 
   setUserMuted(muted: boolean): void {

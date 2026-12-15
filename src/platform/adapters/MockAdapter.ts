@@ -8,6 +8,8 @@ export class MockAdapter implements PlatformAdapter {
   private lastEvent = 'constructed';
   private adListeners = new Set<(event: MockAdEvent) => void>();
   private currentAd: MockAdEvent = { active: false, kind: null, remainingMs: 0 };
+  private gameplayActive = false;
+  private loadedNotified = false;
 
   constructor(id: PlatformId = 'mock') {
     this.id = id;
@@ -19,24 +21,38 @@ export class MockAdapter implements PlatformAdapter {
   }
 
   loadingFinished(): void {
+    if (this.loadedNotified) return;
+    this.loadedNotified = true;
     this.lastEvent = 'loadingFinished()';
   }
 
   gameplayStart(): void {
+    if (this.gameplayActive) return;
+    this.gameplayActive = true;
     this.lastEvent = 'gameplayStart()';
   }
 
   gameplayStop(): void {
+    if (!this.gameplayActive) return;
+    this.gameplayActive = false;
     this.lastEvent = 'gameplayStop()';
   }
 
+  canShowAds(): boolean {
+    return true;
+  }
+
   async showMidroll(): Promise<void> {
+    if (this.currentAd.active) return;
+    this.gameplayStop();
     this.lastEvent = 'showMidroll() [suspended]';
     await this.simulateAd('midroll', 1600);
     this.lastEvent = 'showMidroll() [resumed]';
   }
 
   async showRewarded(): Promise<boolean> {
+    if (this.currentAd.active) return false;
+    this.gameplayStop();
     this.lastEvent = 'showRewarded() [suspended]';
     const granted = await this.simulateAd('rewarded', 2200);
     this.lastEvent = granted ? 'showRewarded() [granted]' : 'showRewarded() [skipped]';

@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "typecheck": "tsc --noEmit",
+    "verify:physics": "node scripts/verify-physics.mjs",
     "build:gh": "node scripts/build-target.mjs gh",
     "build:poki": "node scripts/build-target.mjs poki",
     "build:cg": "node scripts/build-target.mjs cg",

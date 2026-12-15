@@ -36,16 +36,27 @@ async function bootstrap(): Promise<void> {
   // Responsive DPR resize
   window.addEventListener('resize', () => renderer.resize());
 
-  // Global Pause & Audio Mute hooks (QA Compliance Rule 3)
+  // Global Pause & Audio Mute hooks (QA Compliance Rule 3). Each source owns its own suspend reason,
+  // so e.g. returning to the tab mid-ad never resumes the game underneath the ad.
   document.addEventListener('visibilitychange', () => {
-    GameState.setSuspended(document.hidden);
+    GameState.setSuspended(document.hidden, 'hidden');
+  });
+  window.addEventListener('pagehide', () => {
+    GameState.setSuspended(true, 'hidden');
+  });
+  window.addEventListener('pageshow', () => {
+    // Back/forward-cache restore: pagehide suspended us, so resume if we are actually visible
+    GameState.setSuspended(document.hidden, 'hidden');
   });
   window.addEventListener('blur', () => {
     engine.clearInputs();
+    GameState.setSuspended(true, 'blur');
   });
-  window.addEventListener('pagehide', () => {
-    GameState.setSuspended(true);
+  window.addEventListener('focus', () => {
+    GameState.setSuspended(false, 'blur');
   });
+  // Any real gesture inside the game proves focus; lift a blur pause before other handlers run
+  window.addEventListener('pointerdown', () => engine.resumeFromUserGesture(), { capture: true });
 
   // Universal simultaneous keyboard input (WASD / Arrows / Space)
   const updateKey = (code: string, down: boolean): void => {
@@ -63,11 +74,25 @@ async function bootstrap(): Promise<void> {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
       e.preventDefault();
     }
+    engine.resumeFromUserGesture();
     engine.unlockAudio();
 
-    if (engine.state.phase === 'ready' && (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyD' || e.code === 'ArrowRight')) {
-      engine.startRun();
+    // Auto-repeat from a key held through a crash must never skip the summary or auto-start a run
+    if (!e.repeat) {
+      if (
+        engine.state.phase === 'ready' &&
+        !engine.state.suspended &&
+        (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyD' || e.code === 'ArrowRight')
+      ) {
+        engine.startRun();
+      } else if (engine.state.phase === 'summary' && (e.code === 'Space' || e.code === 'Enter')) {
+        // triggerPlayAgain enforces the post-run input lock, ad-in-flight and suspension guards
+        e.preventDefault();
+        void engine.triggerPlayAgain();
+        return;
+      }
     }
+    if (engine.state.phase !== 'playing') return;
     updateKey(e.code, true);
   });
 

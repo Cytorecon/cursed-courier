@@ -1,28 +1,32 @@
 import type { GameEngine } from '../core/GameEngine';
 import { getUpgradeCost } from '../core/GameState';
-import { SKINS, UPGRADE_CONFIGS, type UpgradeKey } from '../core/types';
+import { SKINS, UPGRADE_CONFIGS, type RunSummary, type UpgradeKey } from '../core/types';
+import { renderSkinThumbnail } from './VehicleArt';
+
+const REVEAL_FADE_MS = 200;
 
 export class ShopModal {
   private backdrop: HTMLDivElement;
   private headlineEl: HTMLDivElement;
   private statsEl: HTMLDivElement;
   private cashBadge: HTMLDivElement;
+  private playAgainBtn: HTMLButtonElement;
   private doubleBtn: HTMLButtonElement;
   private upgradesContainer: HTMLDivElement;
   private skinsContainer: HTMLDivElement;
   private rewardedPending = false;
   private rewardedFailed = false;
-  private lastSummaryRef: unknown = null;
+  private lastSummaryRef: RunSummary | null = null;
+  private revealTimers: number[] = [];
 
   constructor(private readonly container: HTMLElement, private readonly engine: GameEngine) {
     this.backdrop = document.createElement('div');
-    this.backdrop.className = 'interactive';
     this.backdrop.style.cssText =
-      'position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(8,12,22,0.78);z-index:15;overflow-y:auto;';
+      `position:absolute;inset:0;display:none;align-items:flex-start;justify-content:center;padding:56px 12px 16px;background:rgba(8,12,22,0.78);z-index:15;overflow-y:auto;transition:opacity ${REVEAL_FADE_MS}ms ease;`;
 
     const card = document.createElement('div');
     card.style.cssText =
-      'width:min(680px,100%);background:#0f172a;border:2px solid rgba(251,191,36,0.45);border-radius:20px;padding:18px 20px;box-shadow:0 24px 60px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:14px;';
+      'width:min(680px,100%);flex-shrink:0;background:#0f172a;border:2px solid rgba(251,191,36,0.45);border-radius:20px;padding:18px 20px;box-shadow:0 24px 60px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:12px;margin:auto;';
 
     const header = document.createElement('div');
     header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;';
@@ -40,6 +44,15 @@ export class ShopModal {
 
     header.append(titleWrap, this.cashBadge);
 
+    // Primary action sits right under the result so retry is always one click/tap, no scrolling
+    this.playAgainBtn = document.createElement('button');
+    this.playAgainBtn.type = 'button';
+    this.playAgainBtn.style.cssText =
+      'padding:14px 24px;border-radius:14px;background:linear-gradient(180deg,#22c55e,#16a34a);color:#fff;font-size:20px;font-weight:900;letter-spacing:1px;box-shadow:0 4px 0 #14532d;display:flex;flex-direction:column;align-items:center;gap:2px;';
+    this.playAgainBtn.addEventListener('click', () => {
+      void this.engine.triggerPlayAgain();
+    });
+
     this.doubleBtn = document.createElement('button');
     this.doubleBtn.type = 'button';
     this.doubleBtn.style.cssText =
@@ -51,12 +64,14 @@ export class ShopModal {
       this.sync();
       void this.engine.claimRewardedDoubleCash().then((granted) => {
         this.rewardedPending = false;
-        if (!granted) {
-          this.rewardedFailed = true;
-        }
+        this.rewardedFailed = !granted;
         this.sync();
       });
     });
+
+    const upgradesLabel = document.createElement('div');
+    upgradesLabel.textContent = 'GARAGE UPGRADES';
+    upgradesLabel.style.cssText = 'font-size:11px;font-weight:800;letter-spacing:1px;color:#94a3b8;';
 
     this.upgradesContainer = document.createElement('div');
     this.upgradesContainer.style.cssText =
@@ -67,18 +82,17 @@ export class ShopModal {
     skinsLabel.style.cssText = 'font-size:11px;font-weight:800;letter-spacing:1px;color:#94a3b8;';
 
     this.skinsContainer = document.createElement('div');
-    this.skinsContainer.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;';
+    this.skinsContainer.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;';
 
-    const playAgainBtn = document.createElement('button');
-    playAgainBtn.type = 'button';
-    playAgainBtn.textContent = 'DRIVE AGAIN';
-    playAgainBtn.style.cssText =
-      'padding:14px 24px;border-radius:14px;background:linear-gradient(180deg,#22c55e,#16a34a);color:#fff;font-size:18px;font-weight:900;letter-spacing:1px;box-shadow:0 4px 0 #14532d;';
-    playAgainBtn.addEventListener('click', () => {
-      void this.engine.triggerPlayAgain();
-    });
-
-    card.append(header, this.doubleBtn, this.upgradesContainer, skinsLabel, this.skinsContainer, playAgainBtn);
+    card.append(
+      header,
+      this.playAgainBtn,
+      this.doubleBtn,
+      upgradesLabel,
+      this.upgradesContainer,
+      skinsLabel,
+      this.skinsContainer
+    );
     this.backdrop.appendChild(card);
     this.container.appendChild(this.backdrop);
 
@@ -89,17 +103,28 @@ export class ShopModal {
   private sync(): void {
     const s = this.engine.state;
     if (s.phase !== 'summary') {
+      this.clearRevealTimers();
       this.backdrop.style.display = 'none';
+      this.lastSummaryRef = null;
       return;
     }
-    this.backdrop.style.display = 'flex';
 
     const sum = s.lastSummary;
     if (sum !== this.lastSummaryRef) {
       this.lastSummaryRef = sum;
       this.rewardedPending = false;
       this.rewardedFailed = false;
+      this.beginReveal();
     }
+    this.backdrop.style.display = 'flex';
+
+    const transitioning = this.engine.isTransitionPending();
+    this.playAgainBtn.disabled = transitioning;
+    this.playAgainBtn.style.opacity = transitioning ? '0.7' : '1';
+    this.playAgainBtn.replaceChildren(
+      this.makeSpan(transitioning ? 'AD BREAK…' : 'DRIVE AGAIN ▶', ''),
+      this.makeSpan('SPACE / ENTER / TAP', 'font-size:10px;font-weight:800;letter-spacing:1.5px;opacity:0.8;')
+    );
 
     if (sum) {
       const reasonTitle =
@@ -110,16 +135,20 @@ export class ShopModal {
             : 'RIG WRECKED!';
       const displayEarned = sum.doubledByAd ? sum.baseEarnings * 2 : sum.baseEarnings;
       this.headlineEl.textContent = `${reasonTitle}  +$${displayEarned}${sum.doubledByAd ? ' (2x!)' : ''}`;
-      this.statsEl.textContent = `${sum.distanceMeters}m (Best ${s.saveData.bestDistance}m)  •  ${sum.checkpoints} Deliveries  •  ${sum.flipsLanded} Flips`;
+      this.statsEl.textContent =
+        `${sum.distanceMeters}m${sum.newBest ? ' — NEW BEST!' : ` (Best ${s.saveData.bestDistance}m)`}` +
+        `  •  ${sum.checkpoints} Deliveries  •  ${sum.coinsCollected} Coins  •  ${sum.flipsLanded} Flips`;
+      this.statsEl.style.color = sum.newBest ? '#4ade80' : '#cbd5e1';
 
-      if (!sum.doubledByAd && sum.baseEarnings > 0) {
+      const offerRewarded = !sum.doubledByAd && sum.baseEarnings > 0 && this.engine.canShowRewarded();
+      if (offerRewarded) {
         this.doubleBtn.style.display = 'flex';
-        this.doubleBtn.disabled = this.rewardedPending;
+        this.doubleBtn.disabled = this.rewardedPending || transitioning;
         this.doubleBtn.style.opacity = this.rewardedPending ? '0.7' : '1';
         this.doubleBtn.textContent = this.rewardedPending
           ? 'LOADING AD...'
           : this.rewardedFailed
-            ? `AD SKIPPED — RETRY 2x PAYOUT (+$${sum.baseEarnings})`
+            ? `NO REWARD — TRY 2x AGAIN (+$${sum.baseEarnings})`
             : `2x PAYOUT (WATCH AD) -> +$${sum.baseEarnings} BONUS`;
       } else {
         this.doubleBtn.style.display = 'none';
@@ -127,9 +156,34 @@ export class ShopModal {
     }
 
     this.cashBadge.textContent = `CASH: $${s.saveData.cash}`;
+    this.renderUpgrades();
+    this.renderSkins();
+  }
 
-    // Render 3 upgrade cards
-    this.upgradesContainer.innerHTML = '';
+  /** Fade the summary in after the crash beat; block clicks until the engine's retry lock expires. */
+  private beginReveal(): void {
+    this.clearRevealTimers();
+    const lockMs = this.engine.getSummaryInputLockMs();
+    this.backdrop.style.opacity = '0';
+    this.backdrop.style.pointerEvents = 'none';
+    this.revealTimers.push(
+      window.setTimeout(() => {
+        this.backdrop.style.opacity = '1';
+      }, Math.max(0, lockMs - REVEAL_FADE_MS)),
+      window.setTimeout(() => {
+        this.backdrop.style.pointerEvents = 'auto';
+      }, lockMs)
+    );
+  }
+
+  private clearRevealTimers(): void {
+    for (const id of this.revealTimers) window.clearTimeout(id);
+    this.revealTimers = [];
+  }
+
+  private renderUpgrades(): void {
+    const s = this.engine.state;
+    this.upgradesContainer.replaceChildren();
     const keys: UpgradeKey[] = ['torque', 'suspension', 'cargo'];
     for (const key of keys) {
       const cfg = UPGRADE_CONFIGS[key];
@@ -143,12 +197,11 @@ export class ShopModal {
         'background:#1e293b;border:1px solid rgba(148,163,184,0.25);border-radius:14px;padding:11px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;';
 
       const top = document.createElement('div');
-      const name = document.createElement('div');
-      name.textContent = `${cfg.label} (Lv.${level})`;
-      name.style.cssText = 'font-weight:800;font-size:14px;color:#f8fafc;';
-      const sub = document.createElement('div');
-      sub.textContent = `${cfg.subtitle} • ${this.formatStatPreview(key, level)}`;
-      sub.style.cssText = 'font-size:11px;color:#94a3b8;margin-top:2px;';
+      const name = this.makeSpan(`${cfg.label} (Lv.${level})`, 'display:block;font-weight:800;font-size:14px;color:#f8fafc;');
+      const sub = this.makeSpan(
+        `${cfg.subtitle} • ${this.formatStatPreview(key, level)}`,
+        'display:block;font-size:11px;color:#94a3b8;margin-top:2px;'
+      );
 
       const pips = document.createElement('div');
       pips.style.cssText = 'display:flex;gap:3px;margin-top:6px;';
@@ -173,9 +226,11 @@ export class ShopModal {
       box.append(top, btn);
       this.upgradesContainer.appendChild(box);
     }
+  }
 
-    // Render skins
-    this.skinsContainer.innerHTML = '';
+  private renderSkins(): void {
+    const s = this.engine.state;
+    this.skinsContainer.replaceChildren();
     for (const skin of SKINS) {
       const unlocked = s.saveData.unlockedSkins.includes(skin.id);
       const active = s.saveData.activeSkin === skin.id;
@@ -183,29 +238,36 @@ export class ShopModal {
 
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.style.cssText = `padding:8px 10px;border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:6px;background:${
+      btn.style.cssText = `padding:6px 8px;border-radius:12px;display:flex;flex-direction:column;align-items:stretch;gap:4px;background:${
         active ? '#1d4ed8' : '#1e293b'
-      };border:2px solid ${active ? '#60a5fa' : 'rgba(148,163,184,0.22)'};color:#f8fafc;font-size:12px;font-weight:700;`;
+      };border:2px solid ${active ? '#60a5fa' : canBuy ? 'rgba(250,204,21,0.55)' : 'rgba(148,163,184,0.22)'};color:#f8fafc;font-size:12px;font-weight:700;`;
 
-      const swatch = document.createElement('span');
-      swatch.style.cssText = `width:14px;height:14px;border-radius:4px;background:${skin.bodyColor};flex-shrink:0;`;
+      const thumb = document.createElement('canvas');
+      thumb.style.cssText = `display:block;margin:0 auto;${unlocked || canBuy ? '' : 'opacity:0.45;filter:grayscale(0.6);'}`;
+      renderSkinThumbnail(thumb, skin.id, 112, 56);
 
-      const label = document.createElement('span');
-      label.textContent = skin.name;
-      label.style.cssText = 'flex:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+      const label = this.makeSpan(skin.name, 'flex:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;');
+      const tag = this.makeSpan(
+        active ? 'ON' : unlocked ? 'USE' : `$${skin.cost}`,
+        `font-size:11px;font-weight:800;color:${active ? '#93c5fd' : unlocked ? '#4ade80' : canBuy ? '#fde047' : '#94a3b8'};`
+      );
+      row.append(label, tag);
 
-      const tag = document.createElement('span');
-      tag.textContent = active ? 'ON' : unlocked ? 'USE' : `$${skin.cost}`;
-      tag.style.cssText = `font-size:11px;font-weight:800;color:${
-        active ? '#93c5fd' : unlocked ? '#4ade80' : canBuy ? '#fde047' : '#94a3b8'
-      };`;
-
-      btn.append(swatch, label, tag);
+      btn.append(thumb, row);
       btn.addEventListener('click', () => {
         this.engine.selectOrBuySkin(skin.id);
       });
       this.skinsContainer.appendChild(btn);
     }
+  }
+
+  private makeSpan(text: string, css: string): HTMLSpanElement {
+    const span = document.createElement('span');
+    span.textContent = text;
+    if (css) span.style.cssText = css;
+    return span;
   }
 
   private formatStatPreview(key: UpgradeKey, level: number): string {

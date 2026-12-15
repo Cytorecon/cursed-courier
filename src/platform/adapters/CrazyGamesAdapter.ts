@@ -9,6 +9,8 @@ interface CrazyGamesAdCallbacks {
 
 interface CrazyGamesSDKv3 {
   init(): Promise<void>;
+  /** 'local' | 'crazygames' | 'disabled' — SDK calls throw when 'disabled' (game hosted elsewhere). */
+  environment?: string;
   ad: {
     requestAd(type: 'midgame' | 'rewarded', callbacks: CrazyGamesAdCallbacks): void;
   };
@@ -36,11 +38,16 @@ declare global {
   }
 }
 
+type AdKind = 'midgame' | 'rewarded';
+
 export class CrazyGamesAdapter implements PlatformAdapter {
   readonly id = 'cg' as const;
   private callbacks: PlatformCallbacks | null = null;
   private muted = false;
   private gameplayActive = false;
+  private loadedNotified = false;
+  private adInFlight = false;
+  private sdkReady = false;
 
   async init(callbacks: PlatformCallbacks): Promise<void> {
     this.callbacks = callbacks;
@@ -48,6 +55,8 @@ export class CrazyGamesAdapter implements PlatformAdapter {
     if (!sdk) return;
     try {
       await sdk.init();
+      this.sdkReady = sdk.environment !== 'disabled';
+      if (!this.sdkReady) return;
       sdk.game.loadingStart?.();
       this.muted = Boolean(sdk.game.settings?.muteAudio);
       callbacks.onMuteChange?.(this.muted);
@@ -57,97 +66,48 @@ export class CrazyGamesAdapter implements PlatformAdapter {
       });
     } catch {
       // Continue cleanly if previewed outside CrazyGames host
+      this.sdkReady = false;
     }
   }
 
   loadingFinished(): void {
-    try {
-      window.CrazyGames?.SDK?.game.loadingStop();
-    } catch {
-      // Ignore
-    }
+    if (this.loadedNotified) return;
+    this.loadedNotified = true;
+    this.callSdk((sdk) => sdk.game.loadingStop());
   }
 
   gameplayStart(): void {
     if (this.gameplayActive) return;
     this.gameplayActive = true;
-    try {
-      window.CrazyGames?.SDK?.game.gameplayStart();
-    } catch {
-      // Ignore
-    }
+    this.callSdk((sdk) => sdk.game.gameplayStart());
   }
 
   gameplayStop(): void {
     if (!this.gameplayActive) return;
     this.gameplayActive = false;
-    try {
-      window.CrazyGames?.SDK?.game.gameplayStop();
-    } catch {
-      // Ignore
-    }
+    this.callSdk((sdk) => sdk.game.gameplayStop());
+  }
+
+  canShowAds(): boolean {
+    return typeof this.getSdk()?.ad?.requestAd === 'function';
   }
 
   async showMidroll(): Promise<void> {
-    const sdk = window.CrazyGames?.SDK;
-    if (!sdk) return;
-    this.callbacks?.onSuspendChange(true);
-    await new Promise<void>((resolve) => {
-      try {
-        sdk.ad.requestAd('midgame', {
-          adStarted: () => this.callbacks?.onSuspendChange(true),
-          adFinished: () => {
-            this.callbacks?.onSuspendChange(false);
-            resolve();
-          },
-          adError: () => {
-            this.callbacks?.onSuspendChange(false);
-            resolve();
-          }
-        });
-      } catch {
-        this.callbacks?.onSuspendChange(false);
-        resolve();
-      }
-    });
+    await this.requestAd('midgame');
   }
 
   async showRewarded(): Promise<boolean> {
-    const sdk = window.CrazyGames?.SDK;
-    if (!sdk) return false;
-    this.callbacks?.onSuspendChange(true);
-    return new Promise<boolean>((resolve) => {
-      try {
-        sdk.ad.requestAd('rewarded', {
-          adStarted: () => this.callbacks?.onSuspendChange(true),
-          adFinished: () => {
-            this.callbacks?.onSuspendChange(false);
-            resolve(true);
-          },
-          adError: () => {
-            this.callbacks?.onSuspendChange(false);
-            resolve(false);
-          }
-        });
-      } catch {
-        this.callbacks?.onSuspendChange(false);
-        resolve(false);
-      }
-    });
+    return this.requestAd('rewarded');
   }
 
   async save(key: string, value: string): Promise<void> {
     SafeStorage.setItem(key, value);
-    try {
-      window.CrazyGames?.SDK?.data.setItem(key, value);
-    } catch {
-      // Fallback already persisted in SafeStorage
-    }
+    this.callSdk((sdk) => sdk.data.setItem(key, value));
   }
 
   async load(key: string): Promise<string | null> {
     try {
-      const cloud = window.CrazyGames?.SDK?.data.getItem(key);
+      const cloud = this.getSdk()?.data.getItem(key);
       if (cloud !== null && cloud !== undefined) {
         SafeStorage.setItem(key, cloud);
         return cloud;
@@ -160,5 +120,49 @@ export class CrazyGamesAdapter implements PlatformAdapter {
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  private getSdk(): CrazyGamesSDKv3 | null {
+    return this.sdkReady ? (window.CrazyGames?.SDK ?? null) : null;
+  }
+
+  private callSdk(fn: (sdk: CrazyGamesSDKv3) => void): void {
+    const sdk = this.getSdk();
+    if (!sdk) return;
+    try {
+      fn(sdk);
+    } catch {
+      // Never let a portal SDK error break the game loop
+    }
+  }
+
+  /** Stops gameplay, freezes game + audio for the whole break, and always resumes exactly once. */
+  private requestAd(kind: AdKind): Promise<boolean> {
+    const sdk = this.getSdk();
+    if (!sdk || typeof sdk.ad?.requestAd !== 'function' || this.adInFlight) {
+      return Promise.resolve(false);
+    }
+    this.gameplayStop();
+    this.adInFlight = true;
+    this.callbacks?.onSuspendChange(true);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (granted: boolean) => {
+        if (settled) return;
+        settled = true;
+        this.adInFlight = false;
+        this.callbacks?.onSuspendChange(false);
+        resolve(granted);
+      };
+      try {
+        sdk.ad.requestAd(kind, {
+          adStarted: () => this.callbacks?.onSuspendChange(true),
+          adFinished: () => done(true),
+          adError: () => done(false)
+        });
+      } catch {
+        done(false);
+      }
+    });
   }
 }

@@ -34,6 +34,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Verify physics & QA invariants
+        run: npm run verify:physics
+
       - name: Build GitHub Pages target
         run: npm run build:gh
 
