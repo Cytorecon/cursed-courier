@@ -12,6 +12,8 @@ export const MIDROLL_MIN_GAP_MS = 45000;
 /** Ignore retry input briefly after a run ends so held keys / stray taps can't skip the summary. */
 const SUMMARY_LOCK_CRASH_MS = 650;
 const SUMMARY_LOCK_TIMEOUT_MS = 300;
+/** Forward speed (px/s) at which the camera's look-ahead lead saturates at 1. */
+const CAMERA_LEAD_FULL_SPEED = 650;
 
 export interface ScreenFlash {
   color: string;
@@ -22,8 +24,11 @@ export interface RenderSnapshot {
   truck: TruckState;
   terrain: TerrainGenerator;
   particles: ParticleSystem;
+  /** Camera focus X in world px: pinned to the truck so framing never lags at high speed. */
   cameraX: number;
   cameraY: number;
+  /** Smoothed 0..1 forward-speed ratio; the renderer turns it into viewport-aware look-ahead. */
+  cameraLead: number;
   shakeX: number;
   shakeY: number;
   elapsedTime: number;
@@ -55,6 +60,7 @@ export class GameEngine {
   private exhaustTimer = 0;
   private cameraX = 0;
   private cameraY = 260;
+  private cameraLead = 0;
   private transitionPending = false;
   private rewardedPending = false;
   private runsSinceMidroll = 0;
@@ -67,6 +73,8 @@ export class GameEngine {
 
   constructor(private readonly platform: PlatformPort) {
     this.state = new GameStateStore();
+    // Synchronous device prefs first, so the persisted mute applies before any click or SDK boot
+    this.state.loadPreferences();
     this.audio = new AudioSynth();
     this.terrain = new TerrainGenerator();
     this.physics = new PhysicsEngine();
@@ -74,7 +82,7 @@ export class GameEngine {
 
     this.terrain.reset(101);
     this.truck = this.physics.createInitialTruck(this.terrain);
-    this.cameraX = this.truck.x - 220;
+    this.cameraX = this.truck.x;
     this.cameraY = this.truck.y - 110;
 
     this.state.onSuspendChange((suspended) => {
@@ -146,6 +154,16 @@ export class GameEngine {
     this.audio.setMuted(this.state.isEffectivelyMuted());
   }
 
+  /** Player pause (P / Esc / HUD button). Only meaningful mid-run; ads/blur keep their own reasons. */
+  setUserPaused(paused: boolean): void {
+    if (paused && this.state.phase !== 'playing') return;
+    this.state.setSuspended(paused, 'user');
+  }
+
+  togglePause(): void {
+    this.setUserPaused(!this.state.isSuspendedBy('user'));
+  }
+
   /** A real pointer/key gesture proves the game window has focus again, so lift any blur pause. */
   resumeFromUserGesture(): void {
     this.state.setSuspended(false, 'blur');
@@ -158,6 +176,7 @@ export class GameEngine {
   }
 
   startRun(): void {
+    this.state.setSuspended(false, 'user');
     this.unlockAudio();
     this.terrain.reset();
     this.particles.clear();
@@ -651,11 +670,13 @@ export class GameEngine {
   }
 
   private updateCamera(dt: number): void {
-    const lookAheadX = Math.max(130, Math.min(260, this.truck.vx * 0.35 + 150));
-    const targetCamX = this.truck.x - lookAheadX;
+    // Horizontal focus tracks the truck exactly (a lerp here lags ~v/k px and shoves the rig toward
+    // the right edge on narrow screens). Only the speed-based lead is smoothed, so zoom/anchor ease.
+    this.cameraX = this.truck.x;
+    const leadTarget = Math.max(0, Math.min(1, this.truck.vx / CAMERA_LEAD_FULL_SPEED));
+    this.cameraLead += (leadTarget - this.cameraLead) * (1 - Math.exp(-2.5 * dt));
     const targetCamY = Math.min(360, this.truck.y - 40);
     const lerp = Math.min(1, dt * 7.5);
-    this.cameraX += (targetCamX - this.cameraX) * lerp;
     this.cameraY += (targetCamY - this.cameraY) * lerp;
   }
 
@@ -681,6 +702,7 @@ export class GameEngine {
       particles: this.particles,
       cameraX: this.cameraX,
       cameraY: this.cameraY,
+      cameraLead: this.cameraLead,
       shakeX,
       shakeY,
       elapsedTime: this.elapsedTime,

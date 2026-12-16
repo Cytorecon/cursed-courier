@@ -1,6 +1,7 @@
 import type { RenderSnapshot } from '../core/GameEngine';
 import { PIXELS_PER_METER } from '../core/TerrainGenerator';
 import type { HazardZone, SkinId } from '../core/types';
+import { computeCameraFraming } from './CameraFraming';
 import { drawVehicle } from './VehicleArt';
 
 /** How far ahead (world px) an upcoming hazard starts being telegraphed on the HUD. */
@@ -21,6 +22,10 @@ export class CanvasRenderer {
   private width = 1280;
   private height = 720;
   private dpr = 1;
+  private zoom = 1;
+  private anchorX = 0.3;
+  private lastFrameTime = -1;
+  private snapFraming = true;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const context = canvas.getContext('2d', { alpha: false });
@@ -37,6 +42,23 @@ export class CanvasRenderer {
     this.height = Math.max(240, window.innerHeight);
     this.canvas.width = Math.floor(this.width * this.dpr);
     this.canvas.height = Math.floor(this.height * this.dpr);
+    this.snapFraming = true;
+  }
+
+  /** Eases zoom/anchor toward the viewport-aware target framing (snaps on first frame / resize). */
+  private updateFraming(snapshot: RenderSnapshot): void {
+    const target = computeCameraFraming(this.width, this.height, snapshot.cameraLead);
+    const dt = this.lastFrameTime < 0 ? 0 : Math.max(0, snapshot.elapsedTime - this.lastFrameTime);
+    this.lastFrameTime = snapshot.elapsedTime;
+    if (this.snapFraming) {
+      this.zoom = target.zoom;
+      this.anchorX = target.anchorX;
+      this.snapFraming = false;
+      return;
+    }
+    const k = 1 - Math.exp(-4 * dt);
+    this.zoom += (target.zoom - this.zoom) * k;
+    this.anchorX += (target.anchorX - this.anchorX) * k;
   }
 
   render(snapshot: RenderSnapshot, activeSkinId: SkinId, cargoLevel: number, suspended: boolean): void {
@@ -44,23 +66,21 @@ export class CanvasRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // Responsive world zoom so 16:9 desktop and portrait/landscape mobile frame the truck cleanly
-    const baseZoom = Math.min(this.width / 960, this.height / 540);
-    const zoom = Math.max(0.58, Math.min(1.25, baseZoom));
+    // Viewport-aware framing: truck pinned 25-30% from the left, zoomed out on portrait for look-ahead
+    this.updateFraming(snapshot);
+    const zoom = this.zoom;
+    const anchorPx = this.width * this.anchorX;
 
     this.drawSky(ctx, snapshot);
     this.drawParallaxMountains(ctx, snapshot.cameraX);
 
     ctx.save();
-    ctx.translate(
-      this.width * 0.5 + snapshot.shakeX,
-      this.height * 0.56 + snapshot.shakeY
-    );
+    ctx.translate(anchorPx + snapshot.shakeX, this.height * 0.56 + snapshot.shakeY);
     ctx.scale(zoom, zoom);
-    ctx.translate(-snapshot.cameraX - this.width * 0.24 / zoom, -snapshot.cameraY);
+    ctx.translate(-snapshot.cameraX, -snapshot.cameraY);
 
-    const viewLeft = snapshot.cameraX - this.width / zoom - 250;
-    const viewRight = snapshot.cameraX + this.width / zoom + 500;
+    const viewLeft = snapshot.cameraX - anchorPx / zoom - 250;
+    const viewRight = snapshot.cameraX + (this.width - anchorPx) / zoom + 500;
 
     this.drawHazardZonesBack(ctx, snapshot, viewLeft, viewRight);
     this.drawTerrain(ctx, snapshot, viewLeft, viewRight);
@@ -638,8 +658,8 @@ export class CanvasRenderer {
     ctx.lineWidth = 2;
     const w = Math.max(178, ctx.measureText(label).width + 36);
     const x = (this.width - w) * 0.5;
-    // HUD pills wrap onto two rows on narrow/portrait screens, so drop the badge below them
-    const y = this.width < 620 ? 112 : 70;
+    // Matches .hud-topbar in style.css: below 760px the stat pills sit at 64px and may wrap to 2 rows
+    const y = this.width < 760 ? 146 : 70;
     ctx.beginPath();
     ctx.roundRect(x, y, w, 28, 14);
     ctx.fill();

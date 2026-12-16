@@ -1,3 +1,4 @@
+import { SafeStorage } from './SafeStorage';
 import {
   SKINS,
   UPGRADE_CONFIGS,
@@ -9,12 +10,14 @@ import {
 } from './types';
 
 const SAVE_STORAGE_KEY = 'cursed_courier_save_v1';
+/** Device-local UI preferences (kept out of the portal cloud save on purpose). */
+const PREFS_STORAGE_KEY = 'cursed_courier_prefs_v1';
 
 /**
  * Independent reasons the simulation can be frozen. The game stays suspended while ANY reason is
  * active, so an ad finishing while the tab is hidden (or a tab returning mid-ad) never resumes early.
  */
-export type SuspendReason = 'ad' | 'hidden' | 'blur' | 'external';
+export type SuspendReason = 'ad' | 'hidden' | 'blur' | 'user' | 'external';
 
 export function createDefaultSave(): SaveData {
   return {
@@ -93,10 +96,33 @@ export class GameStateStore {
     return this.suspendReasons.has(reason);
   }
 
+  /**
+   * Player's own mute toggle, persisted via SafeStorage. This is independent from forced muting:
+   * `isEffectivelyMuted()` still stays true during ads / hidden tab / blur regardless of this value.
+   */
   setUserMuted(muted: boolean): void {
     if (this.userMuted === muted) return;
     this.userMuted = muted;
+    SafeStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ muted }));
     this.notify();
+  }
+
+  /** Restores persisted preferences; corrupt or missing data falls back to defaults (sound on). */
+  loadPreferences(): void {
+    let muted = false;
+    try {
+      const raw = SafeStorage.getItem(PREFS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { muted?: unknown };
+        muted = parsed?.muted === true;
+      }
+    } catch {
+      muted = false;
+    }
+    if (this.userMuted !== muted) {
+      this.userMuted = muted;
+      this.notify();
+    }
   }
 
   setPlatformMuted(muted: boolean): void {
@@ -217,4 +243,4 @@ function clampLevel(val: unknown, max: number): number {
 }
 
 export const GameState = GameStateStore;
-export { SAVE_STORAGE_KEY };
+export { SAVE_STORAGE_KEY, PREFS_STORAGE_KEY };

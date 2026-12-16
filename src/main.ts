@@ -22,6 +22,7 @@ async function bootstrap(): Promise<void> {
 
   if (platform.id === 'mock' || platform.id === 'gh') {
     new MockDebugOverlay(uiLayer, engine, platform);
+    uiLayer.classList.add('has-debug-overlay');
   }
 
   engine.setRenderer((snapshot) => {
@@ -75,6 +76,20 @@ async function bootstrap(): Promise<void> {
       e.preventDefault();
     }
     engine.resumeFromUserGesture();
+
+    // Global shortcuts: M = sound, P / Esc = pause (mid-run only). Ignore auto-repeat toggling.
+    if (e.code === 'KeyM') {
+      if (!e.repeat) engine.toggleMute();
+      return;
+    }
+    if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (!e.repeat && engine.state.phase === 'playing') {
+        e.preventDefault();
+        engine.togglePause();
+      }
+      return;
+    }
+
     engine.unlockAudio();
 
     // Auto-repeat from a key held through a crash must never skip the summary or auto-start a run
@@ -92,7 +107,8 @@ async function bootstrap(): Promise<void> {
         return;
       }
     }
-    if (engine.state.phase !== 'playing') return;
+    // Don't latch drive inputs while paused; held keys re-arm via auto-repeat after resuming
+    if (engine.state.phase !== 'playing' || engine.state.suspended) return;
     updateKey(e.code, true);
   });
 

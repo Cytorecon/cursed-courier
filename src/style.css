@@ -57,3 +57,103 @@ button:focus-visible {
   outline: 2px solid #fbbf24;
   outline-offset: 2px;
 }
+
+/* ---------- HUD layout (responsive, safe-area aware, >=44px touch targets) ---------- */
+.hud-controls {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  z-index: 30;
+  display: flex;
+  gap: 8px;
+}
+
+.hud-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-weight: 800;
+  font-size: 13px;
+}
+
+.hud-topbar {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: 190px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hud-pill {
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.82);
+  font-weight: 900;
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.hud-timer {
+  width: 150px;
+  height: 32px;
+}
+
+.hud-pedal {
+  position: absolute;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  width: clamp(112px, 18vw, 152px);
+  height: clamp(64px, 11vh, 84px);
+}
+
+.hud-pedal.left {
+  left: calc(18px + env(safe-area-inset-left, 0px));
+}
+
+.hud-pedal.right {
+  right: calc(18px + env(safe-area-inset-right, 0px));
+}
+
+/* gh/mock builds only: leave room for the top-right SDK debug toggle */
+.has-debug-overlay .hud-topbar {
+  right: 110px;
+}
+
+/* Narrow / portrait: stats drop to their own row(s) under the controls */
+@media (max-width: 759px) {
+  .hud-topbar {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
+    gap: 6px;
+  }
+
+  .has-debug-overlay .hud-topbar {
+    right: 10px;
+  }
+
+  .hud-pill {
+    padding: 5px 9px;
+    font-size: 13px;
+  }
+
+  .hud-timer {
+    width: 112px;
+    height: 30px;
+  }
+}
+
+/* Short landscape phones: keep pedals from eating the play area */
+@media (max-height: 420px) {
+  .hud-pedal {
+    height: 60px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+}

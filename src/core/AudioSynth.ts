@@ -30,7 +30,8 @@ export class AudioSynth {
       this.setupEngineSynth(this.ctx, this.masterGain);
     }
 
-    if (this.ctx && !this.suspended && this.ctx.state === 'suspended') {
+    // Never wake the context while muted (user pref) or suspended (ads / hidden tab / blur)
+    if (this.ctx && !this.suspended && !this.muted && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
   }

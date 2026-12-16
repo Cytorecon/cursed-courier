@@ -5,7 +5,8 @@
  *
  * Covers: 240 Hz suspension rest stability, drop/landing without trampoline bounce, hard ground clamp
  * (no wheel tunneling), determinism, deterministic suspension freeze, midroll pacing, retry input lock,
- * rewarded-ad fallback, and private/incognito-safe storage.
+ * rewarded-ad fallback, private/incognito-safe storage, persisted mute + player pause, and the
+ * viewport-aware camera framing (truck anchored 25-30% from the left on every aspect ratio).
  */
 import { build } from 'esbuild';
 import { rmSync, writeFileSync } from 'node:fs';
@@ -20,6 +21,7 @@ export { TerrainGenerator } from './core/TerrainGenerator';
 export { GameStateStore, createDefaultSave } from './core/GameState';
 export { GameEngine, MIDROLL_EVERY_RUNS, MIDROLL_MIN_GAP_MS } from './core/GameEngine';
 export { SafeStorage } from './core/SafeStorage';
+export { computeCameraFraming, FRAMING } from './ui/CameraFraming';
 `;
 
 const result = await build({
@@ -50,7 +52,17 @@ try {
 } finally {
   rmSync(bundlePath, { force: true });
 }
-const { PhysicsEngine, TerrainGenerator, GameStateStore, createDefaultSave, GameEngine, MIDROLL_EVERY_RUNS, SafeStorage } = core;
+const {
+  PhysicsEngine,
+  TerrainGenerator,
+  GameStateStore,
+  createDefaultSave,
+  GameEngine,
+  MIDROLL_EVERY_RUNS,
+  SafeStorage,
+  computeCameraFraming,
+  FRAMING
+} = core;
 
 const DT = 1 / 240;
 const WHEEL_BASE = 62;
@@ -329,6 +341,105 @@ function makeStubPlatform({ ads = true, rewardGranted = true } = {}) {
   engine['summaryShownAtMs'] = -1e9;
   await engine.triggerPlayAgain();
   check('no-ads retry skips midroll and starts instantly', !platform.calls.includes('showMidroll') && engine.state.phase === 'playing');
+}
+
+console.log('\n[verify-physics] persisted mute preference + player pause');
+{
+  const a = new GameStateStore();
+  a.setUserMuted(true);
+  const b = new GameStateStore();
+  b.loadPreferences();
+  check('mute preference survives a reload', b.userMuted === true);
+  b.setSuspended(true, 'ad');
+  b.setUserMuted(false);
+  check('unmuting during an ad stays effectively muted', b.isEffectivelyMuted() === true);
+  b.setSuspended(false, 'ad');
+  check('audio returns once the ad ends', b.isEffectivelyMuted() === false);
+  SafeStorage.setItem('cursed_courier_prefs_v1', '{broken');
+  const c = new GameStateStore();
+  c.loadPreferences();
+  check('corrupt preferences fall back to sound on', c.userMuted === false);
+
+  SafeStorage.setItem('cursed_courier_prefs_v1', JSON.stringify({ muted: true }));
+  const engine = new GameEngine(makeStubPlatform());
+  check('engine applies persisted mute before boot', engine.state.userMuted === true);
+  await engine.boot();
+  engine.setUserPaused(true);
+  check('pause is ignored outside a run', engine.state.suspended === false);
+  engine.startRun();
+  engine.input.gas = true;
+  let now = 5000;
+  for (let i = 0; i < 30; i++) engine['frame']((now += 1000 / 60));
+  engine.togglePause();
+  const x = engine.truck.x;
+  for (let i = 0; i < 120; i++) engine['frame']((now += 1000 / 60));
+  check('P/Esc pause freezes the run', engine.state.isSuspendedBy('user') && engine.truck.x === x);
+  engine.resumeFromUserGesture();
+  check('a stray tap (blur resume) does not cancel a player pause', engine.state.suspended === true);
+  engine.togglePause();
+  check('toggling again resumes', engine.state.suspended === false);
+  engine.togglePause();
+  engine['finishRun']('timeout');
+  engine['summaryShownAtMs'] = -1e9;
+  engine.setUserPaused(false);
+  await engine.triggerPlayAgain();
+  check('a new run never inherits a pause', engine.state.phase === 'playing' && !engine.state.suspended);
+  SafeStorage.setItem('cursed_courier_prefs_v1', JSON.stringify({ muted: false }));
+}
+
+console.log('\n[verify-physics] viewport-aware camera framing');
+{
+  const viewports = [
+    ['desktop 1920x1080', 1920, 1080],
+    ['desktop 1280x720', 1280, 720],
+    ['tablet 768x1024', 768, 1024],
+    ['phone landscape 812x375', 812, 375],
+    ['phone portrait 390x844', 390, 844],
+    ['phone portrait 360x740', 360, 740],
+    ['tiny portrait 320x568', 320, 568]
+  ];
+  let anchorsOk = true;
+  let aheadOk = true;
+  let zoomOk = true;
+  const notes = [];
+  for (const [name, w, h] of viewports) {
+    for (const lead of [0, 0.5, 1]) {
+      const f = computeCameraFraming(w, h, lead);
+      anchorsOk &&= f.anchorX >= 0.25 - 1e-9 && f.anchorX <= 0.3 + 1e-9;
+      zoomOk &&= f.zoom >= FRAMING.minZoom - 1e-9 && f.zoom <= FRAMING.maxZoom + 1e-9;
+      const required = FRAMING.aheadRest + (FRAMING.aheadFast - FRAMING.aheadRest) * lead;
+      // Either the full look-ahead fits, or we are at the readability floor zoom
+      const meets = f.aheadWorld >= required - 1e-6 || Math.abs(f.zoom - FRAMING.minZoom) < 1e-9;
+      aheadOk &&= meets && f.aheadWorld >= 500;
+      if (lead === 1) notes.push(`${name}: zoom ${f.zoom.toFixed(2)}, ${Math.round(f.aheadWorld)}px ahead`);
+    }
+  }
+  check('truck anchored 25-30% from the left on every viewport/speed', anchorsOk);
+  check('zoom stays within readable bounds', zoomOk);
+  check('enough road visible ahead to react (>=500 world px)', aheadOk);
+  for (const n of notes) console.log(`        ${n}`);
+  const rest = computeCameraFraming(390, 844, 0);
+  const fast = computeCameraFraming(390, 844, 1);
+  check('look-ahead grows with speed on portrait', fast.aheadWorld > rest.aheadWorld && fast.anchorX < rest.anchorX);
+  check('desktop keeps its comfort zoom at rest', computeCameraFraming(1280, 720, 0).zoom === FRAMING.maxZoom);
+  check('framing tolerates NaN lead', Number.isFinite(computeCameraFraming(390, 844, NaN).zoom));
+
+  // Engine side: camera focus pinned to the truck (no lag) and lead rises with speed
+  const engine = new GameEngine(makeStubPlatform());
+  await engine.boot();
+  let snap = null;
+  engine.setRenderer((s) => (snap = s));
+  engine.startRun();
+  engine.input.gas = true;
+  engine.input.boost = true;
+  let now = 20000;
+  let maxLag = 0;
+  for (let i = 0; i < 240; i++) {
+    engine['frame']((now += 1000 / 60));
+    if (snap) maxLag = Math.max(maxLag, Math.abs(snap.cameraX - snap.truck.x));
+  }
+  check('camera focus has zero horizontal lag at speed', maxLag === 0, `maxLag=${maxLag.toFixed(2)}px`);
+  check('camera lead tracks speed', snap.cameraLead > 0.4 && snap.cameraLead <= 1, `lead=${snap.cameraLead.toFixed(2)}`);
 }
 
 console.log('\n[verify-physics] private/incognito-safe storage + save hydration');

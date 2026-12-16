@@ -22,7 +22,7 @@ export class ShopModal {
   constructor(private readonly container: HTMLElement, private readonly engine: GameEngine) {
     this.backdrop = document.createElement('div');
     this.backdrop.style.cssText =
-      `position:absolute;inset:0;display:none;align-items:flex-start;justify-content:center;padding:56px 12px 16px;background:rgba(8,12,22,0.78);z-index:15;overflow-y:auto;transition:opacity ${REVEAL_FADE_MS}ms ease;`;
+      `position:absolute;inset:0;display:none;align-items:flex-start;justify-content:center;padding:calc(64px + env(safe-area-inset-top, 0px)) 12px calc(16px + env(safe-area-inset-bottom, 0px));background:rgba(8,12,22,0.78);z-index:15;overflow-y:auto;transition:opacity ${REVEAL_FADE_MS}ms ease;`;
 
     const card = document.createElement('div');
     card.style.cssText =
@@ -48,7 +48,7 @@ export class ShopModal {
     this.playAgainBtn = document.createElement('button');
     this.playAgainBtn.type = 'button';
     this.playAgainBtn.style.cssText =
-      'padding:14px 24px;border-radius:14px;background:linear-gradient(180deg,#22c55e,#16a34a);color:#fff;font-size:20px;font-weight:900;letter-spacing:1px;box-shadow:0 4px 0 #14532d;display:flex;flex-direction:column;align-items:center;gap:2px;';
+      'min-height:60px;padding:14px 24px;border-radius:14px;background:linear-gradient(180deg,#22c55e,#16a34a);color:#fff;font-size:20px;font-weight:900;letter-spacing:1px;box-shadow:0 4px 0 #14532d;display:flex;flex-direction:column;align-items:center;gap:2px;';
     this.playAgainBtn.addEventListener('click', () => {
       void this.engine.triggerPlayAgain();
     });
@@ -56,7 +56,7 @@ export class ShopModal {
     this.doubleBtn = document.createElement('button');
     this.doubleBtn.type = 'button';
     this.doubleBtn.style.cssText =
-      'padding:10px 16px;border-radius:12px;background:linear-gradient(90deg,#7c3aed,#2563eb);color:#fff;font-weight:900;font-size:14px;display:none;align-items:center;justify-content:center;gap:8px;';
+      'min-height:48px;padding:10px 16px;border-radius:12px;background:linear-gradient(90deg,#7c3aed,#2563eb);color:#fff;font-weight:900;font-size:14px;display:none;align-items:center;justify-content:center;gap:8px;';
     this.doubleBtn.addEventListener('click', () => {
       if (this.rewardedPending) return;
       this.rewardedPending = true;
@@ -216,7 +216,7 @@ export class ShopModal {
       btn.type = 'button';
       btn.disabled = !affordable;
       btn.textContent = maxed ? 'MAXED' : `UPGRADE $${cost}`;
-      btn.style.cssText = `padding:8px 10px;border-radius:9px;font-weight:800;font-size:12px;color:#0f172a;background:${
+      btn.style.cssText = `min-height:44px;padding:8px 10px;border-radius:9px;font-weight:800;font-size:13px;color:#0f172a;background:${
         maxed ? '#64748b' : affordable ? '#facc15' : '#475569'
       };opacity:${affordable || maxed ? '1' : '0.65'};cursor:${affordable ? 'pointer' : 'not-allowed'};`;
       btn.addEventListener('click', () => {
@@ -238,7 +238,7 @@ export class ShopModal {
 
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.style.cssText = `padding:6px 8px;border-radius:12px;display:flex;flex-direction:column;align-items:stretch;gap:4px;background:${
+      btn.style.cssText = `min-height:44px;padding:6px 8px;border-radius:12px;display:flex;flex-direction:column;align-items:stretch;gap:4px;background:${
         active ? '#1d4ed8' : '#1e293b'
       };border:2px solid ${active ? '#60a5fa' : canBuy ? 'rgba(250,204,21,0.55)' : 'rgba(148,163,184,0.22)'};color:#f8fafc;font-size:12px;font-weight:700;`;
 

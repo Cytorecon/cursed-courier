@@ -11,9 +11,11 @@ export class HUD {
   private timerWrap: HTMLDivElement;
   private nextDropEl: HTMLSpanElement;
   private pauseOverlay: HTMLDivElement;
+  private pauseHint: HTMLDivElement;
   private lastCheckpointCount = 0;
   private pulseTimer: number | null = null;
   private muteBtn: HTMLButtonElement;
+  private pauseBtn: HTMLButtonElement;
   private brakePedal: HTMLButtonElement;
   private gasPedal: HTMLButtonElement;
 
@@ -21,18 +23,24 @@ export class HUD {
     this.root = document.createElement('div');
     this.root.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
 
-    // Top-left Audio Mute button (always accessible)
-    this.muteBtn = document.createElement('button');
-    this.muteBtn.className = 'interactive';
-    this.muteBtn.type = 'button';
-    this.muteBtn.style.cssText =
-      'position:absolute;top:14px;left:14px;z-index:20;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.82);color:#f8fafc;border:1px solid rgba(148,163,184,0.35);font-weight:700;font-size:13px;';
+    // Top-left controls: mute (always) + pause (during a run). Both >= 44px touch targets.
+    const controls = document.createElement('div');
+    controls.className = 'hud-controls';
+
+    this.muteBtn = this.createHudButton('Toggle sound (M)');
     this.muteBtn.addEventListener('click', () => this.engine.toggleMute());
+
+    this.pauseBtn = this.createHudButton('Pause (P / Esc)');
+    this.pauseBtn.textContent = 'II';
+    this.pauseBtn.style.fontSize = '16px';
+    this.pauseBtn.addEventListener('click', () => this.engine.togglePause());
+
+    controls.append(this.muteBtn, this.pauseBtn);
 
     // Ready state: zero splash screens, live background + floating PLAY trigger
     this.readyOverlay = document.createElement('div');
     this.readyOverlay.style.cssText =
-      'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;';
+      'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:72px 16px 16px;';
 
     const title = document.createElement('div');
     title.textContent = 'CURSED COURIER';
@@ -49,7 +57,7 @@ export class HUD {
     playBtn.type = 'button';
     playBtn.textContent = 'PLAY';
     playBtn.style.cssText =
-      'margin-top:4px;padding:16px 52px;font-size:24px;font-weight:900;letter-spacing:1.5px;border-radius:16px;background:linear-gradient(180deg,#fb923c,#ea580c);color:#fff;box-shadow:0 6px 0 #9a3412,0 14px 28px rgba(0,0,0,0.45);transition:transform 0.08s ease;';
+      'margin-top:4px;min-height:60px;padding:16px 52px;font-size:24px;font-weight:900;letter-spacing:1.5px;border-radius:16px;background:linear-gradient(180deg,#fb923c,#ea580c);color:#fff;box-shadow:0 6px 0 #9a3412,0 14px 28px rgba(0,0,0,0.45);transition:transform 0.08s ease;';
     playBtn.addEventListener('pointerdown', () => {
       playBtn.style.transform = 'translateY(3px)';
     });
@@ -59,9 +67,10 @@ export class HUD {
     playBtn.addEventListener('click', () => this.engine.startRun());
 
     const hint = document.createElement('div');
-    hint.textContent = 'D / → / Right Pedal = Gas   •   A / ← / Left Pedal = Brake & Tilt';
+    hint.textContent =
+      'D / → / Right Pedal = Gas   •   A / ← / Left Pedal = Brake & Tilt   •   M = Sound   •   P / Esc = Pause';
     hint.style.cssText =
-      'font-size:12px;font-weight:600;color:#cbd5e1;background:rgba(15,23,42,0.68);padding:6px 12px;border-radius:8px;text-align:center;';
+      'max-width:560px;font-size:12px;font-weight:600;color:#cbd5e1;background:rgba(15,23,42,0.68);padding:6px 12px;border-radius:8px;text-align:center;line-height:1.5;';
 
     this.readyOverlay.append(title, subtitle, playBtn, hint);
 
@@ -70,25 +79,21 @@ export class HUD {
     this.playingHud.style.cssText = 'position:absolute;inset:0;display:none;pointer-events:none;';
 
     const topBar = document.createElement('div');
-    topBar.style.cssText =
-      'position:absolute;top:14px;left:98px;right:14px;display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;';
+    topBar.className = 'hud-topbar';
 
-    const cashPill = document.createElement('div');
-    cashPill.style.cssText =
-      'padding:7px 14px;border-radius:10px;background:rgba(15,23,42,0.82);border:1px solid rgba(250,204,21,0.45);font-weight:900;font-size:15px;color:#fde047;';
+    const cashPill = this.createPill('rgba(250,204,21,0.45)', '#fde047');
     this.cashEl = document.createElement('span');
     cashPill.append(this.cashEl);
 
-    const distPill = document.createElement('div');
-    distPill.style.cssText =
-      'padding:7px 14px;border-radius:10px;background:rgba(15,23,42,0.82);border:1px solid rgba(56,189,248,0.45);font-weight:900;font-size:15px;color:#38bdf8;';
+    const distPill = this.createPill('rgba(56,189,248,0.45)', '#38bdf8');
     this.distEl = document.createElement('span');
     distPill.append(this.distEl);
 
     const timerWrap = document.createElement('div');
     this.timerWrap = timerWrap;
+    timerWrap.className = 'hud-timer';
     timerWrap.style.cssText =
-      'position:relative;width:150px;height:32px;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.2);overflow:hidden;display:flex;align-items:center;justify-content:center;transition:box-shadow 0.15s ease,transform 0.15s ease;';
+      'position:relative;border-radius:10px;background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.2);overflow:hidden;display:flex;align-items:center;justify-content:center;transition:box-shadow 0.15s ease,transform 0.15s ease;';
     this.timerFill = document.createElement('div');
     this.timerFill.style.cssText =
       'position:absolute;left:0;top:0;bottom:0;width:100%;background:linear-gradient(90deg,#22c55e,#eab308);transition:width 0.08s linear;';
@@ -96,41 +101,46 @@ export class HUD {
     this.timerText.style.cssText = 'position:relative;z-index:1;font-weight:900;font-size:14px;color:#fff;text-shadow:0 1px 2px #000;';
     timerWrap.append(this.timerFill, this.timerText);
 
-    const dropPill = document.createElement('div');
-    dropPill.style.cssText =
-      'padding:7px 12px;border-radius:10px;background:rgba(15,23,42,0.82);border:1px solid rgba(74,222,128,0.45);font-weight:900;font-size:13px;color:#4ade80;';
+    const dropPill = this.createPill('rgba(74,222,128,0.45)', '#4ade80');
+    dropPill.style.fontSize = '13px';
     this.nextDropEl = document.createElement('span');
     dropPill.append(this.nextDropEl);
 
     topBar.append(cashPill, distPill, timerWrap, dropPill);
 
-    // Tap-to-resume overlay for blur/visibility pauses (ads draw their own UI, so not shown for ads)
+    // Pause overlay: player pause (P/Esc/II) or blur/visibility pause. Ads draw their own UI.
     this.pauseOverlay = document.createElement('div');
     this.pauseOverlay.className = 'interactive';
     this.pauseOverlay.style.cssText =
-      'position:absolute;inset:0;z-index:25;display:none;align-items:center;justify-content:center;flex-direction:column;gap:8px;background:rgba(2,6,23,0.35);';
+      'position:absolute;inset:0;z-index:25;display:none;align-items:center;justify-content:center;flex-direction:column;gap:12px;background:rgba(2,6,23,0.45);padding:16px;';
     const pausedTitle = document.createElement('div');
     pausedTitle.textContent = 'PAUSED';
     pausedTitle.style.cssText = 'font-size:34px;font-weight:900;letter-spacing:3px;color:#f8fafc;text-shadow:0 3px 0 #0f172a;';
-    const pausedHint = document.createElement('div');
-    pausedHint.textContent = 'Click or tap to resume';
-    pausedHint.style.cssText =
-      'font-size:13px;font-weight:700;color:#cbd5e1;background:rgba(15,23,42,0.8);padding:6px 14px;border-radius:999px;';
-    this.pauseOverlay.append(pausedTitle, pausedHint);
+    const resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.textContent = '▶ RESUME';
+    resumeBtn.style.cssText =
+      'min-height:56px;min-width:180px;padding:12px 28px;border-radius:14px;background:linear-gradient(180deg,#22c55e,#16a34a);color:#fff;font-size:20px;font-weight:900;letter-spacing:1px;box-shadow:0 4px 0 #14532d;';
+    this.pauseHint = document.createElement('div');
+    this.pauseHint.style.cssText =
+      'font-size:13px;font-weight:700;color:#cbd5e1;background:rgba(15,23,42,0.8);padding:6px 14px;border-radius:999px;text-align:center;';
+    this.pauseOverlay.append(pausedTitle, resumeBtn, this.pauseHint);
+    // Tapping anywhere on the overlay resumes: it clears both the blur and the player pause
     this.pauseOverlay.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       this.engine.resumeFromUserGesture();
+      this.engine.setUserPaused(false);
     });
 
     // Universal tactile pedals (simultaneous pointer/touch + keyboard feedback)
-    this.brakePedal = this.createPedal('BRAKE / TILT', 'left:18px;', '#ef4444');
-    this.gasPedal = this.createPedal('GAS / FLIP', 'right:18px;', '#22c55e');
+    this.brakePedal = this.createPedal('BRAKE / TILT', 'left', '#ef4444');
+    this.gasPedal = this.createPedal('GAS / FLIP', 'right', '#22c55e');
 
     this.bindPedal(this.brakePedal, 'brake');
     this.bindPedal(this.gasPedal, 'gas');
 
     this.playingHud.append(topBar, this.brakePedal, this.gasPedal);
-    this.root.append(this.muteBtn, this.readyOverlay, this.playingHud, this.pauseOverlay);
+    this.root.append(this.readyOverlay, this.playingHud, this.pauseOverlay, controls);
     this.container.appendChild(this.root);
 
     this.engine.state.subscribe(() => this.sync());
@@ -144,12 +154,29 @@ export class HUD {
     this.gasPedal.style.opacity = this.engine.input.gas ? '1' : '0.82';
   }
 
-  private createPedal(label: string, sideCss: string, accent: string): HTMLButtonElement {
+  private createHudButton(label: string): HTMLButtonElement {
     const btn = document.createElement('button');
-    btn.className = 'interactive';
+    btn.className = 'interactive hud-btn';
+    btn.type = 'button';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    return btn;
+  }
+
+  private createPill(border: string, color: string): HTMLDivElement {
+    const pill = document.createElement('div');
+    pill.className = 'hud-pill';
+    pill.style.border = `1px solid ${border}`;
+    pill.style.color = color;
+    return pill;
+  }
+
+  private createPedal(label: string, side: 'left' | 'right', accent: string): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.className = `interactive hud-pedal ${side}`;
     btn.type = 'button';
     btn.textContent = label;
-    btn.style.cssText = `position:absolute;bottom:18px;${sideCss}width:clamp(108px,18vw,152px);height:66px;border-radius:14px;background:rgba(15,23,42,0.82);border:2px solid ${accent};color:#f8fafc;font-weight:900;font-size:13px;letter-spacing:0.5px;box-shadow:0 6px 18px rgba(0,0,0,0.45);transition:transform 0.06s ease;`;
+    btn.style.cssText = `border-radius:14px;background:rgba(15,23,42,0.82);border:2px solid ${accent};color:#f8fafc;font-weight:900;font-size:13px;letter-spacing:0.5px;box-shadow:0 6px 18px rgba(0,0,0,0.45);transition:transform 0.06s ease;`;
     return btn;
   }
 
@@ -173,21 +200,33 @@ export class HUD {
   private sync(): void {
     const s = this.engine.state;
     const muted = s.userMuted || s.platformMuted;
-    this.muteBtn.textContent = muted ? 'AUDIO: OFF' : 'AUDIO: ON';
+    this.muteBtn.textContent = muted ? 'SOUND: OFF' : 'SOUND: ON';
+    this.muteBtn.setAttribute('aria-pressed', String(muted));
 
+    const playing = s.phase === 'playing';
+    const userPaused = s.isSuspendedBy('user');
     this.readyOverlay.style.display = s.phase === 'ready' ? 'flex' : 'none';
-    this.playingHud.style.display = s.phase === 'playing' ? 'block' : 'none';
-    this.pauseOverlay.style.display =
-      s.phase === 'playing' && s.suspended && !s.isSuspendedBy('ad') ? 'flex' : 'none';
+    this.playingHud.style.display = playing ? 'block' : 'none';
+    this.pauseBtn.style.display = playing ? '' : 'none';
+    this.pauseBtn.textContent = userPaused ? '▶' : 'II';
 
-    if (s.phase !== 'playing') {
+    // Suspension clears held inputs; keep the pedal visuals in step
+    this.updatePedalVisuals();
+
+    const showPause = playing && s.suspended && !s.isSuspendedBy('ad');
+    this.pauseOverlay.style.display = showPause ? 'flex' : 'none';
+    if (showPause) {
+      this.pauseHint.textContent = userPaused ? 'Tap, P or Esc to resume' : 'Click or tap to resume';
+    }
+
+    if (!playing) {
       this.lastCheckpointCount = 0;
     } else if (s.runCheckpoints > this.lastCheckpointCount) {
       this.lastCheckpointCount = s.runCheckpoints;
       this.pulseTimerBar();
     }
 
-    if (s.phase === 'playing') {
+    if (playing) {
       const totalRunCash = s.saveData.cash + s.runEarnings;
       this.cashEl.textContent = `$${totalRunCash} (+$${s.runEarnings})`;
       this.distEl.textContent = `${s.runDistanceMeters}m`;
